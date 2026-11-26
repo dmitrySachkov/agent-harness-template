@@ -59,6 +59,8 @@ APPROVAL_RULES = [
     r"\btasks/\S*APPROVED\b",
     r"\btasks/\.quick\b",
     r"(>|\btee\b|\bcp\b|\bmv\b|\btouch\b|\bln\b).*\bAPPROVED\b",
+    # The journal of the human's answers to approve.sh --change: reading is fine, writing is not.
+    r"(>|\btee\b|\bcp\b|\bmv\b|\btouch\b|\bln\b|\brm\b|\bsed\s+-\S*i).*\bCHANGE-DECISIONS\b",
 ]
 
 # Always protected from Edit/Write (globs relative to the repo root, matched case-insensitively).
@@ -72,6 +74,7 @@ BUILTIN_PROTECTED = [
     "scripts/approve.sh",
     "tasks/*/APPROVED",
     "tasks/*/APPROVED-CHANGES",
+    "tasks/*/CHANGE-DECISIONS",
     "tasks/.quick",
     "tasks/.guard.log",
     ".env",

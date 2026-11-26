@@ -322,6 +322,13 @@ def change_entries(path):
 def change_hash(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
+# Every answer the human gave to approve.sh --change is in CHANGE-DECISIONS (the agent cannot write it).
+ch_said = {}
+if os.path.exists(f"{t}/CHANGE-DECISIONS"):
+    for m in re.finditer(r"^sha256:\s*([0-9a-f]{64})\s+at:\s*(\S+)\s+answer:\s*(\S+)\s*(.*)$",
+                         open(f"{t}/CHANGE-DECISIONS", encoding="utf-8", errors="replace").read(), re.M):
+        ch_said[m.group(1)] = (m.group(3), m.group(2), m.group(4))  # the last answer wins
+ch_now = set()
 ch_bad = 0
 spath = f"{t}/state.md"
 if os.path.exists(spath):
@@ -331,14 +338,26 @@ if os.path.exists(spath):
         if os.path.exists(f"{t}/APPROVED-CHANGES"):
             have = set(re.findall(r"^sha256:\s*([0-9a-f]{64})", open(f"{t}/APPROVED-CHANGES", encoding="utf-8").read(), re.M))
         for e in entries:
+            ch_now.add(change_hash(e))
             if change_hash(e) in have:
                 print(f"CHANGE ACCEPTED  {e[:100]}")
+            elif ch_said.get(change_hash(e), ("",))[0] == "refused":
+                ch_bad += 1
+                print(f"CHANGE PROBLEM   REFUSED by the human at {ch_said[change_hash(e)][1]}: {e[:100]}")
             else:
                 ch_bad += 1
                 print(f"CHANGE PROBLEM   not accepted by the human: {e[:100]}")
         print(f"contract changes: {len(entries)} entr(ies) in state.md; {len(entries) - ch_bad} accepted, {ch_bad} not")
         if ch_bad:
             print("A change is accepted only by ./scripts/approve.sh --change in the human's own terminal. Words in the chat do not count: ask the human, and do not start the critic. An accepted entry must not be edited (the edit voids it): add a new entry.")
+
+# A refused text that is no longer in state.md was reworded or withdrawn. Information for the critic and
+# the receipt, not a PROBLEM: the entry that replaced it is judged by the lines above.
+ch_gone = [(v[1], v[2]) for h, v in ch_said.items() if v[0] == "refused" and h not in ch_now]
+for at, text in sorted(ch_gone):
+    print(f"CHANGE REFUSED EARLIER  {at}  {text}  (this text is not in state.md now: reworded or withdrawn)")
+if ch_gone:
+    print("Copy every CHANGE REFUSED EARLIER line to the receipt, next to the entry that replaced it, if any.")
 
 # Removed tests: a test function that was in the baseline and is gone now (not moved to another file, not
 # re-added) must be named in the contract or in an entry under CONTRACT CHANGES. Otherwise it is a PROBLEM.

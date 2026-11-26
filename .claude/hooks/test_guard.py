@@ -102,6 +102,32 @@ def approve(root, *args, tty=True, extra_env=None):
     return p.wait()
 
 
+def approve_answers(root, answers, *args):
+    """Run scripts/approve.sh on a pseudo-terminal that is its controlling terminal (the --change mode
+    reads /dev/tty) and type the answers, one per prompt. Returns (exit code, everything it printed)."""
+    env = clean_env(root)
+    cmd = [os.path.join(root, "scripts", "approve.sh")] + list(args)
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            os.execve(cmd[0], cmd, env)
+        finally:
+            os._exit(127)
+    out, left = b"", list(answers)
+    try:
+        while True:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            out += chunk
+            while left and out.count(b"[y/N/q]") > len(answers) - len(left):
+                os.write(fd, (left.pop(0) + "\n").encode())
+    except OSError:
+        pass
+    os.close(fd)
+    return os.waitpid(pid, 0)[1] >> 8, out.decode("utf-8", "replace")
+
+
 def check(name, got, want):
     ok = got == want
     results.append(ok)
@@ -328,6 +354,46 @@ check("high: a high-risk path covered only by a folder in Scope (in) is blocked"
 check("... and the message says it is a high-risk block", "High-risk path" in msg, True)
 check("high: a path named only outside Scope (in) is blocked", edit(r, "App/Info.plist")[0], BLOCK)
 check("high: ordinary code of the approved task is still allowed", edit(r, "Sources/A.swift")[0], ALLOW)
+shutil.rmtree(r)
+
+# --- decisions-kit: every answer to approve.sh --change leaves a line -------------------------
+r = make_project()
+set_active(r)
+approve(r)
+with open(os.path.join(r, "tasks", TASK, "state.md"), "w", encoding="utf-8") as fh:
+    fh.write("# State\n\n## CONTRACT CHANGES\n- C1. first change\n- C2. second change\n"
+             "- C3. third change\n\n## PROGRESS\n-\n")
+jpath = os.path.join(r, "tasks", TASK, "CHANGE-DECISIONS")
+spath = os.path.join(r, "tasks", TASK, "APPROVED-CHANGES")
+
+
+def jlines():
+    return open(jpath, encoding="utf-8").read().splitlines() if os.path.exists(jpath) else []
+
+
+check("decisions: the agent cannot Write tasks/<id>/CHANGE-DECISIONS",
+      edit(r, "tasks/%s/CHANGE-DECISIONS" % TASK)[0], BLOCK)
+check("decisions: bash redirect into CHANGE-DECISIONS blocked",
+      bash(r, "echo x >> tasks/%s/CHANGE-DECISIONS" % TASK)[0], BLOCK)
+check("decisions: bash rm of CHANGE-DECISIONS blocked",
+      bash(r, "rm tasks/%s/CHANGE-DECISIONS" % TASK)[0], BLOCK)
+check("decisions: reading CHANGE-DECISIONS is allowed",
+      bash(r, "cat tasks/%s/CHANGE-DECISIONS" % TASK)[0], ALLOW)
+code, out = approve_answers(r, ["n", "y", "q"], "--change")
+check("decisions: no, yes, quit: approve.sh --change exits 0", code, 0)
+check("decisions: three answers left three lines, in order",
+      [l.split("answer: ")[1].split()[0] for l in jlines()], ["refused", "accepted", "postponed"])
+check("decisions: only the accepted entry is in APPROVED-CHANGES",
+      len(open(spath, encoding="utf-8").read().splitlines()), 1)
+code, out = approve_answers(r, ["", "y"], "--change")
+check("decisions: second run shows the earlier refusal of the same text",
+      "Your earlier answers to this exact text: refused" in out, True)
+check("decisions: an empty answer is a refusal and is logged too",
+      [l.split("answer: ")[1].split()[0] for l in jlines()][3:], ["refused", "accepted"])
+check("decisions: two entries accepted in the end",
+      len(open(spath, encoding="utf-8").read().splitlines()), 2)
+check("decisions: each line holds the sha256 of its entry",
+      (jlines() or [""])[0].split()[1:2], [hashlib.sha256("- C1. first change".encode("utf-8")).hexdigest()])
 shutil.rmtree(r)
 
 print()

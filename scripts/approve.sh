@@ -5,7 +5,8 @@
 #   scripts/approve.sh --quick [N]       allow a small change without a contract: up to N files (default 3), 60 minutes
 #   scripts/approve.sh --revoke [task]   withdraw the approval (and any quick approval)
 #   scripts/approve.sh --status          show what is approved right now
-#   scripts/approve.sh --change [task]   accept entries of "## CONTRACT CHANGES" in state.md (asks about each one)
+#   scripts/approve.sh --change [task]   accept entries of "## CONTRACT CHANGES" in state.md (asks about each one;
+#                                        every answer, a refusal too, goes to tasks/<id>/CHANGE-DECISIONS)
 # Approving sets `status: APPROVED` in contract.md and writes tasks/<id>/APPROVED with the sha256
 # of the contract. .claude/hooks/guard.py lets the agent edit project code only while that hash
 # matches, so any later change of the contract needs a new approval.
@@ -18,7 +19,7 @@ case "${1:-}" in
   --revoke) MODE=revoke; ARG="${2:-}" ;;
   --status) MODE=status ;;
   --change) MODE=change; ARG="${2:-}" ;;
-  -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
   -*) echo "unknown argument: $1" >&2; exit 64 ;;
   *) ARG="${1:-}" ;;
 esac
@@ -163,6 +164,19 @@ def change_hash(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 stamp = os.path.join(tdir, "APPROVED-CHANGES")
+# Every answer, not only "yes", leaves a line here. The agent cannot write this file (guard.py).
+journal = os.path.join(tdir, "CHANGE-DECISIONS")
+
+def decided(text, answer):
+    with open(journal, "a", encoding="utf-8") as fh:
+        fh.write("sha256: %s  at: %s  answer: %s  %s\n" % (
+            change_hash(text), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), answer, text[:70]))
+
+earlier = {}
+if os.path.exists(journal):
+    for m in re.finditer(r"^sha256:\s*([0-9a-f]{64})\s+at:\s*(\S+)\s+answer:\s*(\S+)",
+                         open(journal, encoding="utf-8").read(), re.M):
+        earlier.setdefault(m.group(1), []).append("%s %s" % (m.group(3), m.group(2)))
 have = set()
 if os.path.exists(stamp):
     have = set(re.findall(r"^sha256:\s*([0-9a-f]{64})", open(stamp, encoding="utf-8").read(), re.M))
@@ -175,19 +189,25 @@ tty = open("/dev/tty", encoding="utf-8", errors="replace")
 accepted = 0
 for n, e in enumerate(new, 1):
     print("\n[%d of %d]\n%s\n" % (n, len(new), e))
+    if change_hash(e) in earlier:
+        print("Your earlier answers to this exact text: %s\n" % ", ".join(earlier[change_hash(e)]))
     sys.stdout.write("Accept this change of the contract? [y/N/q] ")
     sys.stdout.flush()
     a = tty.readline().strip().lower()
     if a in ("q", "quit"):
+        decided(e, "postponed")
         break
     if a in ("y", "yes", "д", "да"):
         with open(stamp, "a", encoding="utf-8") as fh:
             fh.write("sha256: %s  accepted_at: %s  %s\n" % (change_hash(e), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), e[:70]))
         accepted += 1
+        decided(e, "accepted")
         print("accepted")
     else:
+        decided(e, "refused")
         print("NOT accepted: for the critic the contract stands as written")
 print("\n%d accepted now, %d left without acceptance. File: %s" % (accepted, len(new) - accepted, stamp))
+print("Every answer of this run is in %s" % journal)
 PY
   exit $?
 fi
