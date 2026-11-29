@@ -30,6 +30,10 @@ write here the item, what the contract says, what you propose, and ask the human
 The human accepts each entry with `./scripts/approve.sh --change` in his own terminal. Words in the chat are not an
 acceptance: `scripts/evidence.sh` reports every entry he has not accepted that way, and /gate does not go on with one.
 Do not edit an accepted entry (the edit voids the acceptance): add a new entry.
+Right under its first line every entry has two lines:
+`Done already: yes | no` (yes = what the entry describes has already happened: a run, a request, an edit, a step);
+`If refused:` what has to be redone or undone (or "nothing: the contract stands and no work is lost").
+The human reads these two first: a "no" before the fact costs nothing, a "no" after it costs rework.
 A proof that is moved, weakened or dropped without an entry with the human's words is UNMET for the critic.
 "none" if nothing changed. -->
 - none
