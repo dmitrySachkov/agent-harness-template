@@ -158,7 +158,36 @@ def change_entries(path):
         else:
             cur = None
     texts = [re.sub(r"\s+", " ", " ".join(e)).strip() for e in out]
+    for text, lines in zip(texts, out):
+        RAW.setdefault(text, lines)
     return [x for x in texts if not re.match(r"^[-*]\s+(none|нет)\W*$", x, re.I)]
+
+RAW = {}  # entry text (the hashed form) -> its lines as written in state.md, for showing only
+
+def field(lines, name):
+    """Value of a `Name: value` line of an entry (list marks, backticks and bold ignored), or None."""
+    for l in lines[1:]:
+        m = re.match(r"^[-*\s`]*" + re.escape(name) + r"[`*]*\s*:[`*]*\s*(.*?)[`*\s]*$", l, re.I)
+        if m:
+            return m.group(1)
+    return None
+
+def show(n, total, text):
+    """The two lines the human decides by come first; then the entry, line by line as written."""
+    lines = RAW.get(text) or [text]
+    done, cost = field(lines, "Done already"), field(lines, "If refused")
+    print("\n[%d of %d]" % (n, total))
+    if done is None:
+        print("  DONE ALREADY: not stated (the entry lacks this line)")
+    elif re.match(r"^(yes|да)\b", done, re.I):
+        print("  DONE ALREADY: %s   <- it has happened: you are asked to forgive, a \"no\" costs rework" % done)
+    else:
+        print("  DONE ALREADY: %s   <- nothing has happened yet: a \"no\" costs nothing" % done)
+    print("  IF REFUSED:   %s" % (cost if cost else "not stated (the entry lacks this line)"))
+    print()
+    for l in lines:
+        print("  " + l)
+    print()
 
 def change_hash(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -185,10 +214,13 @@ new = [e for e in entries if change_hash(e) not in have]
 print("%s: %d entr(ies) under CONTRACT CHANGES, %d already accepted, %d to decide" % (tdir, len(entries), len(entries) - len(new), len(new)))
 if not new:
     sys.exit(0)
+done_n = sum(1 for e in new if re.match(r"^(yes|да)\b", field(RAW.get(e) or [e], "Done already") or "", re.I))
+if done_n:
+    print("%d of them describe(s) something already done." % done_n)
 tty = open("/dev/tty", encoding="utf-8", errors="replace")
 accepted = 0
 for n, e in enumerate(new, 1):
-    print("\n[%d of %d]\n%s\n" % (n, len(new), e))
+    show(n, len(new), e)
     if change_hash(e) in earlier:
         print("Your earlier answers to this exact text: %s\n" % ", ".join(earlier[change_hash(e)]))
     sys.stdout.write("Accept this change of the contract? [y/N/q] ")

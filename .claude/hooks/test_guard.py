@@ -356,6 +356,37 @@ check("high: a path named only outside Scope (in) is blocked", edit(r, "App/Info
 check("high: ordinary code of the approved task is still allowed", edit(r, "Sources/A.swift")[0], ALLOW)
 shutil.rmtree(r)
 
+# --- approve.sh --change shows "Done already" and "If refused" before the question -----------------
+r = make_project()
+set_active(r)
+approve(r)
+E1 = ["- C1. the red run was made on the old test file", "  Done already: yes",
+      "  If refused: rerun the red run on the final file", "  Contract says: red run on the final file."]
+E2 = ["- C2. move A4 from a unit test to a manual item", "  `Done already: no`",
+      "  `If refused:` nothing: the contract stands and no work is lost"]
+E3 = ["- C3. an entry in the old form, without the two lines"]
+with open(os.path.join(r, "tasks", TASK, "state.md"), "w", encoding="utf-8") as fh:
+    fh.write("# State\n\n## CONTRACT CHANGES\n" + "\n".join(E1 + E2 + E3) + "\n\n## PROGRESS\n-\n")
+code, out = approve_answers(r, ["y", "n", "n"], "--change")
+out = out.replace("\r", "")
+check("show: approve.sh --change exits 0", code, 0)
+check("show: the count of entries already done is printed before the first question",
+      "1 of them describe(s) something already done." in out.split("[1 of 3]")[0], True)
+p1 = out.split("[1 of 3]")[1].split("[2 of 3]")[0]
+check("show: a done entry says so, with the cost of a refusal", "DONE ALREADY: yes   <- it has happened" in p1
+      and "IF REFUSED:   rerun the red run on the final file" in p1, True)
+check("show: the two lines come before the text of the entry", 0 <= p1.find("DONE ALREADY") < p1.find("C1. the red run"), True)
+check("show: the entry is printed line by line, as written", "\n  Contract says: red run on the final file.\n" in p1, True)
+p2 = out.split("[2 of 3]")[1].split("[3 of 3]")[0]
+check("show: backticks around the two lines are understood", "DONE ALREADY: no   <- nothing has happened yet" in p2
+      and "IF REFUSED:   nothing: the contract stands and no work is lost" in p2, True)
+p3 = out.split("[3 of 3]")[1]
+check("show: an entry without the two lines says they are not stated", p3.count("not stated (the entry lacks this line)"), 2)
+check("show: the accepted hash is still the hash of the joined text",
+      open(os.path.join(r, "tasks", TASK, "APPROVED-CHANGES"), encoding="utf-8").read().split()[1],
+      hashlib.sha256(" ".join(l.strip() for l in E1).encode("utf-8")).hexdigest())
+shutil.rmtree(r)
+
 # --- decisions-kit: every answer to approve.sh --change leaves a line -------------------------
 r = make_project()
 set_active(r)
@@ -394,6 +425,86 @@ check("decisions: two entries accepted in the end",
       len(open(spath, encoding="utf-8").read().splitlines()), 2)
 check("decisions: each line holds the sha256 of its entry",
       (jlines() or [""])[0].split()[1:2], [hashlib.sha256("- C1. first change".encode("utf-8")).hexdigest()])
+shutil.rmtree(r)
+
+# --- Reading approval files is allowed, writing them is not --------------------------------------
+r = make_project()
+set_active(r)
+T = "tasks/%s" % TASK
+for name in ("APPROVED", "APPROVED-CHANGES"):
+    open(os.path.join(r, "tasks", TASK, name), "w", encoding="utf-8").write("x\n")
+for label, cmd in [
+    ("cat of APPROVED", "cat %s/APPROVED" % T),
+    ("cat of APPROVED-CHANGES", "cat %s/APPROVED-CHANGES" % T),
+    ("test -f and echo", "test -f %s/APPROVED && echo yes || echo no" % T),
+    ("[ -f ] inside if", "if [ -f %s/APPROVED ]; then cat %s/APPROVED; fi" % (T, T)),
+    ("grep with | inside quotes, piped to wc", "grep -E 'sha256|at' %s/APPROVED | wc -l" % T),
+    ("stderr to /dev/null before the read", "cat %s/state.md 2>/dev/null; cat %s/APPROVED-CHANGES 2>&1" % (T, T)),
+    ("cd, then a bare file name", "cd %s && cat APPROVED" % T),
+    ("cat of tasks/.quick", "cat tasks/.quick"),
+    ("grep in scripts/approve.sh", "grep -n change scripts/approve.sh | head -5"),
+    ("shasum of the contract next to APPROVED", "shasum -a 256 %s/contract.md; cat %s/APPROVED" % (T, T)),
+]:
+    check("read: %s is allowed" % label, bash(r, cmd)[0], ALLOW)
+for label, cmd in [
+    ("redirect into an approval file", "cat %s/APPROVED > %s/APPROVED-CHANGES" % (T, T)),
+    ("append with >>", "cat %s/contract.md >> %s/APPROVED" % (T, T)),
+    ("a writer after a reader", "cat %s/APPROVED; touch %s/APPROVED" % (T, T)),
+    ("a pipe into tee", "cat %s/APPROVED | tee %s/APPROVED-CHANGES" % (T, T)),
+    ("command substitution", "cat $(touch %s/APPROVED)" % T),
+    ("command substitution inside double quotes", 'cat "x$(touch %s/APPROVED)"' % T),
+    ("backticks", "cat `touch %s/APPROVED`" % T),
+    ("a second line", "cat %s/APPROVED\ntouch %s/APPROVED" % (T, T)),
+    ("a subshell", "(cat %s/APPROVED)" % T),
+    ("a variable as the command", "c=touch; $c %s/APPROVED" % T),
+    ("an interpreter", "python3 -c \"open('%s/APPROVED','w')\"" % T),
+    ("sed, even without -i", "sed -n 1p %s/APPROVED" % T),
+    ("find", "find %s/APPROVED -delete" % T),
+    ("running approve.sh", "bash scripts/approve.sh"),
+    ("an answer piped into approve.sh", "echo y | ./scripts/approve.sh"),
+    ("xargs", "cat %s/APPROVED | xargs touch" % T),
+    ("an unclosed quote", "cat '%s/APPROVED" % T),
+    ("redirect to a file that is not /dev/null", "cat %s/APPROVED 2> err.txt" % T),
+]:
+    check("read: %s is still blocked" % label, bash(r, cmd)[0], BLOCK)
+check("read: a hard stop is not opened by a reader in front", bash(r, "cat %s/APPROVED; fastlane beta" % T)[0], BLOCK)
+shutil.rmtree(r)
+
+# --- The same block twice in a row gets a different answer ----------------------------------------
+r = make_project()
+set_active(r)
+glog = os.path.join(r, "tasks", ".guard.log")
+
+
+def glast():
+    return json.loads(open(glog, encoding="utf-8").read().splitlines()[-1])
+
+
+code, err = edit(r, "Sources/A.swift")
+check("repeat: the first block is a plain one", (code, "REPEAT" in err, "repeat" in glast()), (BLOCK, False, False))
+code, err = edit(r, "Sources/A.swift")
+check("repeat: the second one says REPEAT, attempt 2, and STOP",
+      (code, "REPEAT, attempt 2" in err, "STOP now" in err), (BLOCK, True, True))
+check("repeat: the rule that blocked is still in the message", "Gate 1: Sources/A.swift" in err, True)
+check("repeat: the log line carries repeat: 2", glast().get("repeat"), 2)
+code, err = edit(r, "Sources/A.swift")
+check("repeat: the third one counts 3", ("REPEAT, attempt 3" in err, glast().get("repeat")), (True, 3))
+check("repeat: the logged reason is the rule, not the REPEAT text", glast()["why"].startswith("Gate 1:"), True)
+code, err = edit(r, "Sources/B.swift")
+check("repeat: another file is a new block", (code, "REPEAT" in err), (BLOCK, False))
+code, err = edit(r, "Sources/A.swift")
+check("repeat: back to the first file after another block: counted from one", "REPEAT" in err, False)
+code, err = bash(r, "touch tasks/%s/APPROVED" % TASK)
+code, err = bash(r, "cp /tmp/x tasks/%s/APPROVED" % TASK)
+check("repeat: another command against the same rule is a repeat", (code, "REPEAT, attempt 2" in err), (BLOCK, True))
+old = dict(glast(), at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600)))
+old.pop("repeat", None)
+open(glog, "w", encoding="utf-8").write(json.dumps(old) + "\n")
+code, err = bash(r, "touch tasks/%s/APPROVED" % TASK)
+check("repeat: the same block ten minutes later is not a repeat", (code, "REPEAT" in err), (BLOCK, False))
+open(glog, "w", encoding="utf-8").write("not json\n")
+code, err = edit(r, "Sources/A.swift")
+check("repeat: a broken log line does not change the verdict", (code, "REPEAT" in err), (BLOCK, False))
 shutil.rmtree(r)
 
 print()

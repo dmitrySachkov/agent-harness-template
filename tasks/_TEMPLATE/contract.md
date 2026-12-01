@@ -33,7 +33,16 @@ orchestrator after the last package: say so here. -->
 -
 
 ## Acceptance evidence
-<!-- Each item says HOW it will be proven. Deterministic proof first. -->
+<!-- Each item says HOW it will be proven. Deterministic proof first.
+Red run (a test shown to fail without the fix, or under a mutation): name the mutation and the tests that MUST fail,
+nothing more. Do not list which other tests "may" fail: that list is a guess, and a wrong guess becomes a contract change.
+Other failures of that run the author lists in state.md with the cause, and the critic judges them. A failure the mutation
+does not explain: stop and ask the human. A required test that does not fail, or a mutation other than the one named
+here: an entry under CONTRACT CHANGES.
+Numbers: what you predict (files or lines touched, size, duration, how many tests) is a forecast, written as ~N. A forecast
+that does not come true is not a contract change: write the real number in state.md. A limit is a number that a check
+enforces (a linter threshold, a budget in harness.yml) or that the human asked for. Only a limit is a term of this
+contract; do not turn your own forecast into one. -->
 - [ ] <item> -- proof: <named test / check step / recorded observation>
 
 ## Requires human approval

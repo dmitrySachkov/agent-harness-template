@@ -4,7 +4,8 @@
 # checks.log, and whether that proof is for the code the LAST run was made on. Read-only: it writes nothing.
 # Usage: scripts/evidence.sh [task-dir-name]     default: the task named in tasks/.active
 # Exit 0: every named test has a passing line on the current build. Exit 1: a named test is MISSING, FAILED or
-# has proof only from an OLDER build, or the log cannot decide. Exit 2: usage error.
+# has proof only from an OLDER build, or the log cannot decide, or a `$ ...xcodebuild...` command logged under the last
+# run (outside `# red run`, after the last `# WITHDRAWN`) ended with a non-zero `exit N` (RUNS PROBLEM). Exit 2: usage error.
 # How "current build" works: check.sh starts a run with `# check run <time> full=<n> head=<rev> work=<fingerprint>`.
 # A result line counts as current when it sits in a run (the run header up to the next header, appended greps and
 # red runs included) whose work= equals the work= of the last run. Of the current lines the LAST one decides, so a
@@ -156,6 +157,22 @@ for iid, text in items:
     for (c, n), (v, why) in zip(names, verdicts):
         out.append(f"        {n}: {why}")
 
+# Every test command logged under the last run must have ended with 0. Red runs and what a later WITHDRAWN line
+# takes back are not judged. Reads only commands logged as `$ command` followed by `exit N` (tasks/lessons.md, 2026-11-24).
+since = max([last_i] + [i for i, l in enumerate(log) if i > last_i and l.startswith("# WITHDRAWN")])
+broken, command, red = [], None, False
+for i in range(since + 1, len(log)):
+    l = log[i]
+    if l.startswith("# "):
+        red = l.startswith("# red run")
+    elif l.startswith("$ "):
+        command = l
+    elif re.match(r"exit [1-9]", l) and command and "xcodebuild" in command and not red:
+        broken.append(f"        checks.log:{i + 1} {l}: {command[:90]}")
+if broken:
+    out.append(f"RUNS  PROBLEM  {len(broken)} test command(s) under the last run ended with a non-zero exit")
+    out.extend(broken)
+
 print("\n".join(out))
 print(f"summary: {len(items)} item(s); {tested} with named tests ({tested - bad_items} proven, {bad_items} not); {by_hand} by hand")
 print("PASS means only that the named tests passed; commands and measures in the same item are not judged here.")
@@ -200,7 +217,8 @@ if os.path.exists(mpath):
 import fnmatch, subprocess
 def _git(*a):
     try:
-        r = subprocess.run(["git"] + list(a), capture_output=True, text=True)
+        # errors="replace": a diff from an old BASELINE can reach a file that is not UTF-8 (tasks/lessons.md, 2026-11-24)
+        r = subprocess.run(["git"] + list(a), capture_output=True, text=True, encoding="utf-8", errors="replace")
     except OSError:
         return None
     return r.stdout.splitlines() if r.returncode == 0 else None
@@ -366,13 +384,16 @@ if base:
     d = _git("diff", "--no-renames", "-U0", base, rev) if rev else _git("diff", "--no-renames", "-U0", base)
     if d is not None:
         tpat = re.compile(r"\b(?:func\s+(test\w+)\s*\(|def\s+(test_\w+)\s*\()")
-        gone, came, cur_file = {}, set(), ""
+        gone, came, cur_file, in_tasks = {}, set(), "", False
         for l in d:
+            if l.startswith("diff --git "):
+                # task records (lessons, logs) quote diffs as evidence; they are not test sources
+                in_tasks = l.startswith("diff --git a/tasks/")
             if l.startswith("--- a/"):
                 cur_file = l[6:]
             if l.startswith("+++ ") or l.startswith("--- "):
                 continue
-            m = tpat.search(l[1:]) if l[:1] in ("+", "-") else None
+            m = tpat.search(l[1:]) if l[:1] in ("+", "-") and not in_tasks else None
             if m:
                 name = m.group(1) or m.group(2)
                 if l[0] == "-":
@@ -381,6 +402,8 @@ if base:
                     came.add(name)
         if not rev:  # a test moved into a file git does not track yet is not removed
             for p in _git("ls-files", "--others", "--exclude-standard") or []:
+                if p.startswith("tasks/"):  # task records quote diffs as evidence; they are not test sources
+                    continue
                 try:
                     for m in tpat.finditer(open(p, encoding="utf-8", errors="replace").read()):
                         came.add(m.group(1) or m.group(2))
@@ -401,5 +424,5 @@ if base:
             print(f"removed tests: {len(removed)}; {rm_bad} without a record")
             if rm_bad:
                 print("A removed or renamed test needs an entry under CONTRACT CHANGES (the item, what the contract says, what replaces the test), accepted by the human.")
-sys.exit(1 if bad_items or man_bad or ch_bad or rm_bad or not items else 0)
+sys.exit(1 if bad_items or man_bad or ch_bad or rm_bad or broken or not items else 0)
 PY

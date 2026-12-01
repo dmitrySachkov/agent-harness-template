@@ -24,11 +24,13 @@ writes that file before it starts a worker. A contract without the block is not 
 Exit code 2 blocks the tool call and shows the message on stderr to the agent.
 Anything unexpected fails open only for malformed input; a matched rule always blocks.
 """
+import calendar
 import fnmatch
 import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
@@ -54,6 +56,8 @@ BASH_RULES = [
 
 # Gate 1: approving is human-only. Pattern-level, like the rules above: it stops the agent
 # from approving by accident or by habit, it is not a defense against deliberate obfuscation.
+# A command that only reads (see reads_only below) passes these rules: looking at an approval
+# file changes nothing, and blocking it only taught the agent to hunt for another route.
 APPROVAL_RULES = [
     r"\bapprove\.sh\b",
     r"\btasks/\S*APPROVED\b",
@@ -62,6 +66,63 @@ APPROVAL_RULES = [
     # The journal of the human's answers to approve.sh --change: reading is fine, writing is not.
     r"(>|\btee\b|\bcp\b|\bmv\b|\btouch\b|\bln\b|\brm\b|\bsed\s+-\S*i).*\bCHANGE-DECISIONS\b",
 ]
+
+# Commands that cannot write a file or start another program, whatever their arguments are.
+# Deliberately short: sed, awk, find, sort, git, xargs and every interpreter are absent, because
+# each of them can write or execute with the right flag. A command outside this list is judged
+# by APPROVAL_RULES as before.
+READ_COMMANDS = {
+    "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "ls", "stat", "test", "[", "[[",
+    "cmp", "diff", "shasum", "sha256sum", "md5", "md5sum", "echo", "printf", "cd", "pwd", "true",
+}
+SHELL_WORDS = {"if", "then", "elif", "else", "fi", "!"}
+
+# Seconds within which the same block, coming again right after itself, is called a repeat.
+REPEAT_WINDOW = 120
+
+
+def reads_only(cmd):
+    """True when every command of the line is in READ_COMMANDS and nothing is written anywhere.
+
+    Conservative on purpose: a line break, a command substitution, a subshell, a quote that does not
+    close, or a redirect to anything but /dev/null (2>&1 is fine) makes the answer False.
+    """
+    if not cmd.strip() or "\n" in cmd or "\r" in cmd or "`" in cmd or "$(" in cmd:
+        return False
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        return False
+    first, i = True, 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok and all(c in "();<>|&" for c in tok):
+            if "(" in tok or ")" in tok:
+                return False
+            if ">" in tok:
+                nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+                if not (nxt == "/dev/null" or (tok == ">&" and nxt in ("1", "2"))):
+                    return False
+                i += 2
+                continue
+            if "<" in tok:
+                i += 2 if tok == "<" else 1
+                continue
+            first = True
+            i += 1
+            continue
+        if first:
+            if tok in SHELL_WORDS:
+                i += 1
+                continue
+            if tok not in READ_COMMANDS:
+                return False
+            first = False
+        i += 1
+    return True
+
 
 # Always protected from Edit/Write (globs relative to the repo root, matched case-insensitively).
 BUILTIN_PROTECTED = [
@@ -127,9 +188,33 @@ def read_scalar(cfg_path, key):
 LOG_CTX = {}  # filled in main(): root, mode, what
 
 
+def repeats(log_path, mode, why, now):
+    """How many times in a row the log ends with this same block (same mode, same reason), each
+    no more than REPEAT_WINDOW seconds before the next one. 0 when the last line is another block."""
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 16384))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return 0
+    count, later = 0, now
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+            at = calendar.timegm(time.strptime(rec.get("at", ""), "%Y-%m-%dT%H:%M:%SZ"))
+        except (ValueError, TypeError, AttributeError):
+            break
+        if rec.get("mode") != mode or rec.get("why") != why or later - at > REPEAT_WINDOW:
+            break
+        count, later = count + 1, at
+    return count
+
+
 def block(msg):
     # One line per block in tasks/.guard.log, for the harness audit (scripts/verdicts.sh, /audit).
     # A failed write never changes the verdict.
+    again = 0
     try:
         root = LOG_CTX.get("root")
         if root and os.path.isdir(os.path.join(root, "tasks")):
@@ -145,10 +230,21 @@ def block(msg):
                 "what": LOG_CTX.get("what", ""),
                 "why": msg[:160],
             }
-            with open(os.path.join(root, "tasks", ".guard.log"), "a", encoding="utf-8") as fh:
+            log_path = os.path.join(root, "tasks", ".guard.log")
+            again = repeats(log_path, rec["mode"], rec["why"], time.time())
+            if again:
+                rec["repeat"] = again + 1
+            with open(log_path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:
         pass
+    if again:
+        # The hook cannot stop the agent, it can only answer. The second answer is a different one.
+        msg = (
+            "REPEAT, attempt %d in a row with the same result. Another attempt, or another way to reach "
+            "the same file or command, will be blocked too. STOP now: write in state.md what you need and "
+            "why, tell the human, and wait for the answer. The rule that blocked you: %s" % (again + 1, msg)
+        )
     sys.stderr.write("BLOCKED by harness: " + msg + "\n")
     sys.exit(2)
 
@@ -376,6 +472,8 @@ def main():
         cmd = tool_input.get("command", "") or ""
         for pattern in APPROVAL_RULES:
             if re.search(pattern, cmd):
+                if reads_only(cmd):
+                    break
                 block(
                     "approving a contract is the human's action (Gate 1). Do not run approve.sh and do "
                     "not create or change approval files. Stop and ask the human to run "
