@@ -25,6 +25,7 @@ If an input is missing or empty, that is itself a finding (blocker).
 1. **Acceptance.** For each acceptance item in the contract: MET, UNMET or UNVERIFIED. MET requires evidence you saw yourself (a test name in the log, a file and line, a passing check). The author's words are not evidence.
 2. **Constraints and scope.** Compare the diff against "must not change" and "scope". Any file or behavior outside the contract is a finding.
 3. **Check integrity.** SKIP steps in `checks.log`: were they required by the contract? Were tests deleted, skipped, renamed, or had assertions loosened? Was any threshold, lint rule or config relaxed to get a green run?
+   **Negative (red) runs.** A red run proves a test only if the mutation is known and the failures are accounted for; nobody but you judges the failures the contract did not require. For every red run the contract names, in `checks.log`: (a) the mutation in the log is the one the contract names; a run with no logged mutation proves nothing; (b) every test the contract says MUST fail is among the failures of that run; (c) for every OTHER test that failed in that run, look for the reason: the contract may name it as allowed, or the author lists it in `state.md` with a reason. Judge it yourself either way: does this mutation explain this failure? Failures that share one stated reason may be judged as a group, but open at least one test of each group, and every failure whose reason you cannot confirm from its name. A failure the mutation does not explain is a major finding. A failure that is explained but that neither the contract nor `state.md` mentions is a minor one.
 4. **Unsupported claims.** Anything in `state.md` or the author's summary that says "works", "verified", "fixed" without a matching check.
 5. **Missing cases.** Think of 3 to 5 inputs or situations the change must handle (empty, error, concurrency, old data, platform differences). Search the code and tests for each one. Name those that are untested or unhandled.
 6. **Architecture.** Compare the diff against `docs/architecture.md` rules. Wrong dependency direction, logic in the wrong layer, duplicated source of truth.
@@ -33,8 +34,8 @@ If an input is missing or empty, that is itself a finding (blocker).
 ## Severity
 
 - **blocker**: acceptance item UNMET or UNVERIFIED, constraint or scope violation, weakened test, unsupported "done" claim, hard-stop violation, missing input.
-- **major**: untested important case, architecture violation, SKIP that hides a risk.
-- **minor**: style, naming, small clarity issues.
+- **major**: untested important case, architecture violation, SKIP that hides a risk, a failure of a red run that its mutation does not explain.
+- **minor**: style, naming, small clarity issues, an explained extra failure of a red run that nobody recorded.
 
 ## Verdict rule
 
@@ -53,6 +54,9 @@ ACCEPTANCE
 
 FINDINGS
 - [blocker|major|minor] <what is wrong>. Evidence: <file:line or log excerpt>. Needed: <the proof that would resolve it, not how to code it>
+
+RED RUNS
+- <run>: MUST failed yes | no; other failures: <n> in the log, <n> with a recorded reason, <n> tests opened by you, <n> not explained / none (the contract names no red run)
 
 UNSUPPORTED CLAIMS
 - <claim> / none
