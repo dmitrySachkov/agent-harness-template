@@ -134,11 +134,16 @@ open_window() {
   pfile="$(cd "$dest" && cd "$(git rev-parse --git-dir)" && pwd)/swarm-prompt"
   printf '/task %s\n' "$text" > "$pfile"
   q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-  line="cd $(q "$dest") && claude \"\$(cat $(q "$pfile"))\""
+  # Window title is "<project> -> <branch>". Claude Code would overwrite it with the session topic, so its own title is off.
+  branch="$(git -C "$dest" branch --show-current 2>/dev/null)"
+  proj="$(basename "$(cd "$dest" && cd "$(git rev-parse --git-common-dir)/.." && pwd)")"
+  title="$proj -> ${branch:-detached}"
+  line="cd $(q "$dest") && printf '\\033]0;%s\\007' $(q "$title") && CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 claude \"\$(cat $(q "$pfile"))\""
   if [ -n "${SWARM_NO_OPEN:-}" ]; then echo "would open: $line"; return 0; fi
   command -v osascript >/dev/null 2>&1 || { echo "osascript not found; run yourself: $line"; return 0; }
   esc="$(printf '%s' "$line" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-  osascript -e "tell application \"Terminal\" to do script \"$esc\"" -e 'tell application "Terminal" to activate' >/dev/null
+  esct="$(printf '%s' "$title" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  osascript -e "tell application \"Terminal\" to set t to do script \"$esc\"" -e "tell application \"Terminal\" to set custom title of t to \"$esct\"" -e 'tell application "Terminal" to activate' >/dev/null
   echo "window opened: $dest"
 }
 
