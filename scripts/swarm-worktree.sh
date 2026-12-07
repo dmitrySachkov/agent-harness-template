@@ -113,12 +113,20 @@ do_remove() {
     echo "Branch $branch is not merged into $(git branch --show-current). Merge it first, or remove the checkout by hand." >&2
     return 1
   fi
-  # Numbered diffs of the critic rounds are git-ignored, so they would die with the checkout: keep them by the verdicts.
-  for p in "$dest"/tasks/*/diff.attempt-*.patch; do
-    [ -f "$p" ] || continue
-    keep="tasks/$(basename "$(dirname "$p")")"
-    if [ -d "$keep" ]; then cp -n "$p" "$keep/" 2>/dev/null || true; fi
-  done
+  # Git-ignored records of the task folders (check log, diffs) would die with the checkout: copy them to this one.
+  # A failed listing, a failed copy or a file that differs from the one already here stops the removal.
+  ignored="$(git -C "$dest" ls-files --others --ignored --exclude-standard -- tasks)" || { echo "Cannot list the git-ignored files in $dest. Nothing removed." >&2; return 1; }
+  while IFS= read -r f; do
+    case "$f" in ""|tasks/*/.package) continue ;; tasks/*/*) ;; *) continue ;; esac
+    if [ -e "$f" ]; then
+      cmp -s "$dest/$f" "$f" && continue
+      echo "$f differs from $dest/$f. Nothing removed: keep the one you need (rename or delete the other), then run this again." >&2
+      return 1
+    fi
+    mkdir -p "$(dirname "$f")" && cp "$dest/$f" "$f" || { echo "Could not copy $dest/$f. Nothing removed." >&2; return 1; }
+  done <<SWARM_IGNORED
+$ignored
+SWARM_IGNORED
   # The hook's log of this checkout goes to the main one (the harness audit counts blocks from it).
   if [ -f "$dest/tasks/.guard.log" ] && [ -d tasks ]; then cat "$dest/tasks/.guard.log" >> tasks/.guard.log 2>/dev/null || true; fi
   git worktree remove --force "$dest"
