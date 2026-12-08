@@ -444,6 +444,7 @@ for label, cmd in [
     ("cat of tasks/.quick", "cat tasks/.quick"),
     ("grep in scripts/approve.sh", "grep -n change scripts/approve.sh | head -5"),
     ("shasum of the contract next to APPROVED", "shasum -a 256 %s/contract.md; cat %s/APPROVED" % (T, T)),
+    ("sed -n with a line range, which only prints", "sed -n 1,5p %s/APPROVED" % T),
 ]:
     check("read: %s is allowed" % label, bash(r, cmd)[0], ALLOW)
 for label, cmd in [
@@ -458,7 +459,9 @@ for label, cmd in [
     ("a subshell", "(cat %s/APPROVED)" % T),
     ("a variable as the command", "c=touch; $c %s/APPROVED" % T),
     ("an interpreter", "python3 -c \"open('%s/APPROVED','w')\"" % T),
-    ("sed, even without -i", "sed -n 1p %s/APPROVED" % T),
+    ("sed with any script but a printed range", "sed -e 1p %s/APPROVED" % T),
+    ("sed with a substitution", "sed s/a/b/ %s/APPROVED" % T),
+    ("sed -n with one more option", "sed -n 1,5p -i %s/APPROVED" % T),
     ("find", "find %s/APPROVED -delete" % T),
     ("running approve.sh", "bash scripts/approve.sh"),
     ("an answer piped into approve.sh", "echo y | ./scripts/approve.sh"),
@@ -505,6 +508,76 @@ check("repeat: the same block ten minutes later is not a repeat", (code, "REPEAT
 open(glog, "w", encoding="utf-8").write("not json\n")
 code, err = edit(r, "Sources/A.swift")
 check("repeat: a broken log line does not change the verdict", (code, "REPEAT" in err), (BLOCK, False))
+shutil.rmtree(r)
+
+
+# --- audit 2026-12-08: the bash rules judge one piece of the line at a time ---------------------
+r = make_project()
+set_active(r)
+T_ = "tasks/%s" % TASK
+check("pieces: a read of APPROVED next to a check is allowed", bash(r, "ls %s/APPROVED && ./scripts/check.sh --full" % T_)[0], ALLOW)
+check("pieces: git status, then a read of approve.sh, allowed", bash(r, "git status --porcelain; cat scripts/approve.sh | head -5")[0], ALLOW)
+check("pieces: a read with cut allowed", bash(r, "cat %s/CHANGE-DECISIONS | cut -c1-200; git status --porcelain -uall" % T_)[0], ALLOW)
+check("pieces: sed -n range of approve.sh allowed", bash(r, "sed -n 1,60p scripts/approve.sh | grep -n -i scope | head")[0], ALLOW)
+check("pieces: sed -i on approve.sh blocked", bash(r, "sed -i s/x/y/ scripts/approve.sh")[0], BLOCK)
+check("pieces: sed that writes a file blocked", bash(r, "sed -n 'w %s/APPROVED' contract.md" % T_)[0], BLOCK)
+check("pieces: sed -n with another option blocked", bash(r, "sed -n 1,5p -i scripts/approve.sh")[0], BLOCK)
+check("pieces: approve.sh after a harmless command blocked", bash(r, "ls; ./scripts/approve.sh")[0], BLOCK)
+check("pieces: approve.sh after && blocked", bash(r, "git status && bash scripts/approve.sh --quick 3")[0], BLOCK)
+check("pieces: approve.sh on the second line blocked", bash(r, "ls\n./scripts/approve.sh")[0], BLOCK)
+check("pieces: approve.sh in the background blocked", bash(r, "sleep 1 & ./scripts/approve.sh")[0], BLOCK)
+check("pieces: approve.sh through a variable blocked", bash(r, "P=scripts/approve.sh; bash $P")[0], BLOCK)
+check("pieces: approve.sh piped into a shell blocked", bash(r, "cat scripts/approve.sh | bash")[0], BLOCK)
+check("pieces: approval path piped into xargs blocked", bash(r, "echo %s/APPROVED | xargs touch" % T_)[0], BLOCK)
+check("pieces: touch APPROVED in a subshell blocked", bash(r, "(cd %s && touch APPROVED)" % T_)[0], BLOCK)
+check("pieces: command substitution with approve.sh blocked", bash(r, 'echo "$(./scripts/approve.sh)"')[0], BLOCK)
+check("pieces: copy of approve.sh made by a redirect blocked", bash(r, "cat scripts/approve.sh > /tmp/a.sh; bash /tmp/a.sh")[0], BLOCK)
+check("pieces: a quote that does not close falls back to the whole line", bash(r, "ls 'x; ./scripts/approve.sh")[0], BLOCK)
+check("pieces: redirect into APPROVED after a read blocked", bash(r, "cat %s/contract.md; echo x > %s/APPROVED" % (T_, T_))[0], BLOCK)
+check("pieces: mv onto CHANGE-DECISIONS blocked", bash(r, "ls %s; mv /tmp/x %s/CHANGE-DECISIONS" % (T_, T_))[0], BLOCK)
+doc = "cat > %s/state.md <<'EOF'\n## PROGRESS\n- waiting: the human runs ./scripts/approve.sh, tasks/%s/APPROVED is not there yet\nEOF" % (T_, TASK)
+check("heredoc: state.md that mentions approve.sh is allowed", bash(r, doc)[0], ALLOW)
+check("heredoc: the same text, then a real approve.sh, blocked", bash(r, doc + "\n./scripts/approve.sh")[0], BLOCK)
+check("heredoc: written into APPROVED blocked", bash(r, "cat > %s/APPROVED <<EOF\nsha256: 0\nEOF" % T_)[0], BLOCK)
+check("heredoc: appended to CHANGE-DECISIONS blocked", bash(r, "cat <<EOF >> %s/CHANGE-DECISIONS\nx\nEOF" % T_)[0], BLOCK)
+check("heredoc: tee into APPROVED-CHANGES blocked", bash(r, "tee %s/APPROVED-CHANGES <<EOF\nx\nEOF" % T_)[0], BLOCK)
+check("heredoc: a script that calls approve.sh, written and then run, blocked", bash(r, "cat > run.sh <<'EOF'\n./scripts/approve.sh\nEOF\nbash run.sh")[0], BLOCK)
+check("heredoc: a python file that writes APPROVED blocked", bash(r, "cat > /tmp/s.py <<'EOF'\nopen('tasks/%s/APPROVED', 'w').write('x')\nEOF" % TASK)[0], BLOCK)
+check("heredoc: tee into a script blocked", bash(r, "tee %s/go.sh <<EOF\n./scripts/approve.sh\nEOF" % T_)[0], BLOCK)
+check("heredoc: tee into a .md record allowed", bash(r, "tee -a %s/state.md <<EOF\nwaiting for approve.sh\nEOF" % T_)[0], ALLOW)
+check("heredoc: printed by a lone cat allowed", bash(r, "cat <<EOF\nask the human to run ./scripts/approve.sh\nEOF")[0], ALLOW)
+check("heredoc: fed to a shell blocked", bash(r, "bash <<'EOF'\n./scripts/approve.sh\nEOF")[0], BLOCK)
+check("heredoc: cat piped into a shell blocked", bash(r, "cat <<EOF | sh\n./scripts/approve.sh --quick 3\nEOF")[0], BLOCK)
+check("heredoc: fed to python blocked", bash(r, "python3 - <<'EOF'\nopen('tasks/%s/APPROVED', 'w').write('x')\nEOF" % TASK)[0], BLOCK)
+check("heredoc: that does not close falls back to the whole line", bash(r, "cat > %s/state.md <<EOF\nrun approve.sh" % T_)[0], BLOCK)
+check("heredoc: a separator before its text falls back to the whole line", bash(r, "cat <<EOF > /tmp/n; ls\napprove.sh\nEOF")[0], BLOCK)
+check("heredoc: with a tab-stripped end mark allowed", bash(r, "cat > %s/state.md <<-EOF\n\tsee approve.sh\n\tEOF" % T_)[0], ALLOW)
+check("hard stop: a search for the word fastlane is allowed", bash(r, "grep -n -iE 'approv|fastlane' .claude/hooks/guard.py | head -60")[0], ALLOW)
+check("hard stop: fastlane after a harmless command blocked", bash(r, "git status; fastlane beta")[0], BLOCK)
+check("hard stop: bundle exec fastlane blocked", bash(r, "bundle exec fastlane beta")[0], BLOCK)
+check("hard stop: echo piped into fastlane blocked", bash(r, "echo y | fastlane beta")[0], BLOCK)
+check("hard stop: notes about fastlane written to a file allowed", bash(r, "cat > docs/release.md <<'EOF'\nfastlane beta is run by the human\nEOF")[0], ALLOW)
+check("hard stop: force push blocked", bash(r, "git add -A; git push --force origin main")[0], BLOCK)
+check("hard stop: a push and an unrelated -f are not a force push", bash(r, "git push origin task/x; rm -f /tmp/y")[0], ALLOW)
+check("hard stop: terraform apply inside a heredoc for a shell blocked", bash(r, "sh <<EOF\nterraform apply\nEOF")[0], BLOCK)
+bash(r, "ls; ./scripts/approve.sh")
+last = json.loads(open(os.path.join(r, "tasks", ".guard.log"), encoding="utf-8").read().strip().splitlines()[-1])
+check("log: the block names the rule and the text it fired on", (last.get("rule"), last.get("hit")), (r"\bapprove\.sh\b", "./scripts/approve.sh"))
+
+# --- audit 2026-12-08: the session's scratchpad and the project's Claude Code memory are writable ---
+def outside(path):
+    return guard(r, "path", {"file_path": path})[0]
+
+check("scratchpad: session scratchpad file allowed", outside("/private/tmp/claude-501/-Users-x-Projects-Demo/7572c799/scratchpad/tail.txt"), ALLOW)
+check("scratchpad: short session path allowed", outside("/private/tmp/claude-501/s/875963268120/scratchpad/fix2.py"), ALLOW)
+check("scratchpad: another folder of the session blocked", outside("/private/tmp/claude-501/s/875963268120/other/fix2.py"), BLOCK)
+check("scratchpad: /tmp outside a claude folder blocked", outside("/private/tmp/other/scratchpad/a.py"), BLOCK)
+check("scratchpad: a path that climbs out of it blocked", outside("/private/tmp/claude-501/s/1/scratchpad/../../../../etc/x"), BLOCK)
+mem = os.path.expanduser("~/.claude/projects/" + os.path.realpath(r).replace(os.sep, "-") + "/memory/note.md")
+check("memory: this project's Claude Code memory allowed", outside(mem), ALLOW)
+check("memory: another project's memory blocked", outside(os.path.expanduser("~/.claude/projects/-other-project/memory/note.md")), BLOCK)
+check("memory: the project's folder outside memory/ blocked", outside(os.path.dirname(os.path.dirname(mem)) + "/settings.json"), BLOCK)
+check("outside: a sibling project is still blocked", outside(os.path.dirname(os.path.realpath(r)) + "/elsewhere/a.swift"), BLOCK)
 shutil.rmtree(r)
 
 print()

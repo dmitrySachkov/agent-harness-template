@@ -13,7 +13,14 @@
 # changed after it, so it proves nothing about the current code.
 # Unreal Automation: when checks.log has `ue-unit: test <Full.Path> <State>` lines (scripts/ue-unit.sh), a contract
 # name like `Supply.Commands` is matched against the end of the full path. A test the runner did not print is PARTIAL.
-# Limits, on purpose: it reads XCTest lines (`Test Case '-[Module.Class testName]' passed|failed`); it does not
+# Swift Testing: it also reads `Test case 'Suite/name()' passed|failed|skipped` (xcodebuild) and
+# `Test name() passed|failed after ...` (swift test). There a test needs no `test` prefix, so a name in backticks
+# (`name()`, `Suite.name`, `Suite/name()`, or a bare `longDescriptiveName` of three words or more) counts as a named
+# test only when it is a Swift Testing test this project knows: one seen in checks.log or a function under `@Test` in
+# the sources. A short bare word (`start`, `coveredThemes`) is not taken as a test: write it as `Suite.start` or `start()`. `swift test` lines carry no suite,
+# so there a `Suite.name` is matched by the name alone. A skipped test proves nothing. A suite named alone is listed
+# (SUITE, how many of its tests passed), never judged.
+# Limits, on purpose: it reads the result lines above and nothing else; it does not
 # judge proofs that are a command, a measure or a manual result (listed BY HAND); PASS means only that the named
 # tests passed. check.sh appends the per-test lines of each step's full output to checks.log ("### per-test results").
 # Manual acceptance: if the task has acceptance-cases.md, every case line ("- M1.4 ... Ответ: да") is read from THAT
@@ -34,7 +41,7 @@ T="tasks/$ARG"
 [ -f "$T/checks.log" ] || { echo "evidence.sh: $T/checks.log not found: run ./scripts/check.sh --full first" >&2; exit 1; }
 
 python3 - "$T" <<'PY'
-import re, sys
+import re, subprocess, sys
 
 t = sys.argv[1]
 contract = open(f"{t}/contract.md", encoding="utf-8").read().splitlines()
@@ -62,12 +69,41 @@ def current(k):
     return k is not None and (last_work == "n/a" or hdr[k][1] == last_work)
 
 pat = re.compile(r"Test Case '-\[(?:\S+\.)?(\w+) (\w+)\]' (passed|failed)")
-res = []  # (lineno, class, test, status, run index)
+# Swift Testing under xcodebuild: Test case 'Suite/name(arg:)' passed on 'device' (0.1 seconds)
+st_pat = re.compile(r"Test case '(?:[^'/]+/)*?(\w+)/(\w+)\([^']*\)' (passed|failed|skipped)")
+# Swift Testing under `swift test`: Test name(_:) with 2 test cases passed after 0.1 seconds.   (no suite in the line)
+spm_pat = re.compile(r"(?:^|\s)Test (\w+)\([^)]*\)(?: with \d+ test cases?)? (passed|failed|skipped)\b")
+res = []  # (lineno, class or None, test, status, run index)
+st_names = set()  # Swift Testing test names seen in the log
+st_suites = {}  # suite -> [(lineno, status, run index)]
 for i, l in enumerate(log):
     m = pat.search(l)
     if m:
         res.append((i, m.group(1), m.group(2), m.group(3), run_of(i)))
+        continue
+    m = st_pat.search(l)
+    if m:
+        res.append((i, m.group(1), m.group(2), m.group(3), run_of(i)))
+        st_names.add(m.group(2))
+        st_suites.setdefault(m.group(1), []).append((i, m.group(3), run_of(i)))
+        continue
+    m = spm_pat.search(l)
+    if m:
+        res.append((i, None, m.group(1), m.group(2), run_of(i)))
+        st_names.add(m.group(1))
 undecided = not res
+
+def swift_tests(rev=None):
+    """Names of the functions under @Test in the Swift sources (of a revision, or of the working tree)."""
+    cmd = ["git", "grep", "-h", "-A6", "-e", "@Test"] + ([rev] if rev else ["--untracked"]) + ["--", "*.swift"]
+    try:
+        p = subprocess.run(cmd, capture_output=True)
+    except OSError:
+        return set()
+    text = p.stdout.decode("utf-8", "replace")
+    return set(m.group(1) for m in re.finditer(r"@Test\b(?:(?!@Test\b).){0,400}?\bfunc\s+(\w+)\s*[(<]", text, re.S))
+
+st_known = st_names | swift_tests()
 # Unreal Automation, as scripts/ue-unit.sh prints it: "ue-unit: test <Full.Test.Path> <State>". The script prints only
 # the first 10 tests of a run and then "N more tests not printed", so a test that is not in the log may still have run.
 ue_pat = re.compile(r"ue-unit: test (\S+) (\S+)\s*$")
@@ -112,16 +148,19 @@ for l in contract:
         cur[1] += " " + l.strip()
 
 name_pat = re.compile(r"(?:(\w+)\.)?(test[A-Z0-9_]\w*)(?:\(\))?")
+st_name = re.compile(r"(?:(\w+)[./])?(\w+)(?:\([^)]*\))?")
 
 def judge(cls, name):
-    hits = [r for r in res if r[2] == name and (cls is None or r[1] == cls)]
+    hits = [r for r in res if r[2] == name and (cls is None or r[1] is None or r[1] == cls)]
     if undecided:
-        return "bad", "UNDECIDED: no XCTest result lines in checks.log"
+        return "bad", "UNDECIDED: no test result lines in checks.log"
     now = [r for r in hits if current(r[4])]
     if now:
         r = max(now, key=lambda x: x[0])
         if r[3] == "passed":
             return "ok", f"passed (checks.log:{r[0] + 1})"
+        if r[3] == "skipped":
+            return "bad", f"SKIPPED in the current build (checks.log:{r[0] + 1}): a skipped test proves nothing"
         return "bad", f"FAILED in the current build (checks.log:{r[0] + 1})"
     if hits:
         r = max(hits, key=lambda x: x[0])
@@ -132,16 +171,28 @@ def judge(cls, name):
 tested = by_hand = bad_items = 0
 out = []
 for iid, text in items:
-    names = []
+    names, suites = [], []
     for span in re.findall(r"`([^`]+)`", text):
         m = name_pat.fullmatch(span.strip())
+        s = None if m else st_name.fullmatch(span.strip())
+        # a short bare word (`start`, `coveredThemes`) is too often something else: it needs `Suite.` or `()`
+        if s and s.group(2) in st_known and (s.group(1) or "(" in span or len(re.findall(r"[a-z0-9][A-Z]", s.group(2))) >= 2):
+            m = s
+        elif s and not s.group(1) and s.group(2) in st_suites and s.group(2) not in suites:
+            suites.append(s.group(2))
         if m and (m.group(1), m.group(2)) not in names:
             names.append((m.group(1), m.group(2)))
         elif not m and ue_res and ue_name.fullmatch(span.strip()) and ("UE", span.strip()) not in names:
             names.append(("UE", span.strip()))
+    notes = []
+    for su in suites:
+        now = [x for x in st_suites[su] if current(x[2])]
+        notes.append(f"        SUITE {su}: {sum(1 for x in now if x[1] == 'passed')} passed, {sum(1 for x in now if x[1] == 'failed')} failed, "
+                     f"{sum(1 for x in now if x[1] == 'skipped')} skipped on the current build (listed, not judged)")
     if not names:
         by_hand += 1
         out.append(f"{iid:<5} BY HAND  no named test: a command, a measure or a manual result, check it yourself")
+        out.extend(notes)
         continue
     tested += 1
     verdicts = [(judge_ue(n) if c == "UE" else judge(c, n)) for c, n in names]
@@ -156,6 +207,7 @@ for iid, text in items:
         out.append(f"{iid:<5} PASS     {len(names)} named test(s) passed on the current build")
     for (c, n), (v, why) in zip(names, verdicts):
         out.append(f"        {n}: {why}")
+    out.extend(notes)
 
 # Every test command logged under the last run must have ended with 0. Red runs and what a later WITHDRAWN line
 # takes back are not judged. Reads only commands logged as `$ command` followed by `exit N` (tasks/lessons.md, 2026-11-24).
@@ -380,6 +432,7 @@ if ch_gone:
 # Removed tests: a test function that was in the baseline and is gone now (not moved to another file, not
 # re-added) must be named in the contract or in an entry under CONTRACT CHANGES. Otherwise it is a PROBLEM.
 rm_bad = 0
+removed = []
 if base:
     d = _git("diff", "--no-renames", "-U0", base, rev) if rev else _git("diff", "--no-renames", "-U0", base)
     if d is not None:
@@ -424,5 +477,25 @@ if base:
             print(f"removed tests: {len(removed)}; {rm_bad} without a record")
             if rm_bad:
                 print("A removed or renamed test needs an entry under CONTRACT CHANGES (the item, what the contract says, what replaces the test), accepted by the human.")
+if base:
+    # Swift Testing: a function under @Test at the baseline that is under no @Test now (in any file).
+    st_gone = sorted((swift_tests(base) - (swift_tests(rev) if rev else swift_tests())) - set(removed))
+    if st_gone:
+        ctext = "\n".join(contract)
+        chtext = " ".join(change_entries(spath)) if os.path.exists(spath) else ""
+        st_bad = 0
+        for n in st_gone:
+            where = (_git("grep", "-l", "-w", n, base, "--", "*.swift") or ["?"])[0].split(":", 1)[-1]
+            if re.search(r"\b%s\b" % re.escape(n), chtext):
+                print(f"TEST REMOVED          {n} ({where}): recorded under CONTRACT CHANGES")
+            elif re.search(r"\b%s\b" % re.escape(n), ctext):
+                print(f"TEST REMOVED          {n} ({where}): named in the contract")
+            else:
+                st_bad += 1
+                print(f"TEST REMOVED PROBLEM  {n} ({where}): not named in the contract and not under CONTRACT CHANGES")
+        print(f"removed Swift Testing tests: {len(st_gone)}; {st_bad} without a record")
+        if st_bad:
+            print("A removed or renamed test needs an entry under CONTRACT CHANGES (the item, what the contract says, what replaces the test), accepted by the human.")
+        rm_bad += st_bad
 sys.exit(1 if bad_items or man_bad or ch_bad or rm_bad or broken or not items else 0)
 PY

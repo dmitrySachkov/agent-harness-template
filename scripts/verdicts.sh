@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verdict summary for the harness audit. Read-only: it writes nothing.
 # Usage: scripts/verdicts.sh [--since YYYY-MM-DD]
-# For every task under tasks/ (the date prefix of the folder name decides --since) it reads verdict.attempt-<N>.md
+# For every task under tasks/ (the date prefix of the folder name decides --since) it reads verdict.attempt-<N>.md (and the older name verdict-attempt<N>.md)
 # (or verdict.md when there are no numbered copies) and prints: one line per task (rounds, REJECTs, blockers,
 # majors), totals, every blocker line with its task and round, and a count of the hook's blocks from
 # tasks/.guard.log by rule. It does not classify: grouping the blockers by cause is the reader's job (/audit).
@@ -18,7 +18,8 @@ for tdir in sorted(glob.glob("tasks/*/")):
     m = re.match(r"(\d{4}-\d{2}-\d{2})-", name)
     if not m or (since and m.group(1) < since):
         continue
-    files = sorted(glob.glob(tdir + "verdict.attempt-*.md"), key=lambda p: int(re.search(r"attempt-(\d+)", p).group(1)))
+    files = sorted(glob.glob(tdir + "verdict.attempt-*.md") + glob.glob(tdir + "verdict-attempt*.md"),
+                   key=lambda p: int(re.search(r"attempt-?(\d+)", p).group(1)))
     last = tdir + "verdict.md"
     if os.path.exists(last):
         # the final verdict is a round of its own unless it is the same text as the last numbered copy
@@ -29,7 +30,7 @@ for tdir in sorted(glob.glob("tasks/*/")):
     rej = nb = nm = 0
     for f in files:
         text = open(f, encoding="utf-8", errors="replace").read()
-        rnd = re.search(r"attempt-(\d+)", f)
+        rnd = re.search(r"attempt-?(\d+)", f)
         rnd = rnd.group(1) if rnd else "last"
         if re.search(r"^VERDICT:\s*REJECT", text, re.M):
             rej += 1

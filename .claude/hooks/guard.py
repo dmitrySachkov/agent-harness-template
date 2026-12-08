@@ -58,6 +58,8 @@ BASH_RULES = [
 # from approving by accident or by habit, it is not a defense against deliberate obfuscation.
 # A command that only reads (see reads_only below) passes these rules: looking at an approval
 # file changes nothing, and blocking it only taught the agent to hunt for another route.
+# The rules are matched inside one piece of the line at a time (see split_pieces): `ls tasks/x/APPROVED && ./scripts/check.sh`
+# is a read followed by a check, not an approval. A here-document written into a file by cat or tee is not matched at all.
 APPROVAL_RULES = [
     r"\bapprove\.sh\b",
     r"\btasks/\S*APPROVED\b",
@@ -74,7 +76,15 @@ APPROVAL_RULES = [
 READ_COMMANDS = {
     "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "ls", "stat", "test", "[", "[[",
     "cmp", "diff", "shasum", "sha256sum", "md5", "md5sum", "echo", "printf", "cd", "pwd", "true",
+    "cut", "tr",
 }
+# sed is a reader in one shape only: `sed -n 12,40p file ...` (print a range). Every other sed can write.
+SED_PRINT = re.compile(r"\d+(,\d+)?p")
+# A here-document fed to one of these, alone in its piece of the line, is text going into a file, not code.
+DATA_SINKS = {"cat", "tee"}
+DATA_FILE = re.compile(r"\.(md|txt|log)$")
+# The scratchpad of a Claude Code session: /private/tmp/claude-<uid>/<...>/scratchpad/ (helper files of a task).
+SCRATCHPAD = re.compile(r"^(?:/private)?/tmp/claude-[^/]+/(?:[^/]+/)+scratchpad/.")
 SHELL_WORDS = {"if", "then", "elif", "else", "fi", "!"}
 
 # Seconds within which the same block, coming again right after itself, is called a repeat.
@@ -117,7 +127,15 @@ def reads_only(cmd):
             if tok in SHELL_WORDS:
                 i += 1
                 continue
-            if tok not in READ_COMMANDS:
+            if tok == "sed":
+                args, j = [], i + 1
+                while j < len(tokens) and not all(c in "();<>|&" for c in tokens[j]):
+                    args.append(tokens[j])
+                    j += 1
+                if not (len(args) >= 2 and args[0] == "-n" and SED_PRINT.fullmatch(args[1])
+                        and not any(a.startswith("-") for a in args[2:])):
+                    return False
+            elif tok not in READ_COMMANDS:
                 return False
             first = False
         i += 1
@@ -185,7 +203,142 @@ def read_scalar(cfg_path, key):
     return ""
 
 
-LOG_CTX = {}  # filled in main(): root, mode, what
+def split_pieces(cmd):
+    """Cut a command line into the pieces the shell runs one after another: at ; && || & and line breaks that
+    are outside quotes. A pipeline stays one piece. The text of a here-document is taken out of the line and
+    returned with the piece that opened it. Returns [(text, [bodies])], or None when the line cannot be read
+    with confidence (a quote or a here-document that does not close, a separator between `<<` and its text):
+    the caller then judges the whole line as one piece, as before."""
+    pieces, buf, bodies, pending, quote, i, n = [], [], [], [], None, 0, len(cmd)
+
+    def flush():
+        text = "".join(buf).strip()
+        if text or bodies:
+            pieces.append((text, list(bodies)))
+        del buf[:]
+        del bodies[:]
+
+    while i < n:
+        c = cmd[i]
+        if quote == "'":
+            buf.append(c)
+            if c == "'":
+                quote = None
+            i += 1
+        elif quote == '"':
+            if c == "\\" and i + 1 < n:
+                buf.append(cmd[i:i + 2])
+                i += 2
+                continue
+            buf.append(c)
+            if c == '"':
+                quote = None
+            i += 1
+        elif c == "\\" and i + 1 < n:
+            buf.append(cmd[i:i + 2])
+            i += 2
+        elif c in "'\"":
+            quote = c
+            buf.append(c)
+            i += 1
+        elif c == "\n":
+            i += 1
+            for delim, strip_tabs in pending:
+                body, closed = [], False
+                while i < n:
+                    end = cmd.find("\n", i)
+                    end = n if end < 0 else end
+                    line = cmd[i:end]
+                    i = min(end + 1, n)
+                    if (line.lstrip("\t") if strip_tabs else line) == delim:
+                        closed = True
+                        break
+                    body.append(line)
+                if not closed:
+                    return None
+                bodies.append("\n".join(body))
+            del pending[:]
+            flush()
+        elif cmd.startswith("<<<", i):
+            buf.append("<<<")
+            i += 3
+        elif cmd.startswith("<<", i):
+            j = i + 2
+            strip_tabs = j < n and cmd[j] == "-"
+            j += 1 if strip_tabs else 0
+            while j < n and cmd[j] in " \t":
+                j += 1
+            if j < n and cmd[j] in "'\"":
+                k = cmd.find(cmd[j], j + 1)
+                if k < 0:
+                    return None
+                delim, k = cmd[j + 1:k], k + 1
+            else:
+                k = j
+                while k < n and cmd[k] not in " \t\n;&|<>()":
+                    k += 1
+                delim = cmd[j:k].replace("\\", "")
+            if not delim:
+                return None
+            pending.append((delim, strip_tabs))
+            buf.append(cmd[i:k])
+            i = k
+        elif cmd.startswith("&&", i) or cmd.startswith("||", i) or c == ";" or (
+                c == "&" and not (i and cmd[i - 1] == ">") and not cmd.startswith("&>", i)):
+            if pending:
+                return None
+            flush()
+            i += 2 if cmd[i:i + 2] in ("&&", "||") else 1
+        else:
+            buf.append(c)
+            i += 1
+    if quote or pending:
+        return None
+    flush()
+    return pieces
+
+
+def judged(cmd):
+    """The texts the bash rules look at, one per piece of the line. Each rule is matched inside one piece, so a
+    word in one command no longer condemns the command next to it. A here-document stays in the text of its
+    piece, except when it only feeds a lone cat or tee that writes .md, .txt or .log files (or prints): then it
+    is text on its way into a record, not code."""
+    pieces = split_pieces(cmd)
+    if pieces is None:
+        return [cmd]
+    out = []
+    for text, bodies in pieces:
+        if bodies:
+            try:
+                lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+                lex.whitespace_split = True
+                tokens = list(lex)
+            except ValueError:
+                tokens = []
+            lone_sink = bool(tokens) and tokens[0] in DATA_SINKS and not any(
+                t and all(c in "|&;()" for c in t) for t in tokens)
+            if lone_sink:
+                # ...and only into a text file: a script written this way and run by the next command is code.
+                targets, k = [], 1
+                while k < len(tokens):
+                    t = tokens[k]
+                    if t in (">", ">>") and k + 1 < len(tokens):
+                        targets.append(tokens[k + 1])
+                        k += 2
+                    elif t and all(c in "<>&" for c in t):
+                        k += 2
+                    else:
+                        if tokens[0] == "tee" and not t.startswith("-"):
+                            targets.append(t)
+                        k += 1
+                lone_sink = all(DATA_FILE.search(t) for t in targets)
+            if not lone_sink:
+                text = text + "\n" + "\n".join(bodies)
+        out.append(text)
+    return out
+
+
+LOG_CTX = {}  # filled in main(): root, mode, what; for a bash block also rule and hit
 
 
 def repeats(log_path, mode, why, now):
@@ -230,6 +383,10 @@ def block(msg):
                 "what": LOG_CTX.get("what", ""),
                 "why": msg[:160],
             }
+            # Which rule fired and on what text: "what" is cut at 300 characters and often ends before the match.
+            for key in ("rule", "hit"):
+                if LOG_CTX.get(key):
+                    rec[key] = LOG_CTX[key]
             log_path = os.path.join(root, "tasks", ".guard.log")
             again = repeats(log_path, rec["mode"], rec["why"], time.time())
             if again:
@@ -470,22 +627,34 @@ def main():
 
     if mode == "bash":
         cmd = tool_input.get("command", "") or ""
-        for pattern in APPROVAL_RULES:
-            if re.search(pattern, cmd):
-                if reads_only(cmd):
-                    break
-                block(
-                    "approving a contract is the human's action (Gate 1). Do not run approve.sh and do "
-                    "not create or change approval files. Stop and ask the human to run "
-                    "./scripts/approve.sh in their own terminal."
-                )
+        texts = judged(cmd)
+
+        def note(pattern, text, m):
+            LOG_CTX.update(rule=pattern, hit=text[max(0, m.start() - 80):m.start() + 120])
+
+        for text in texts:
+            for pattern in APPROVAL_RULES:
+                m = re.search(pattern, text)
+                if m:
+                    if reads_only(text):
+                        break
+                    note(pattern, text, m)
+                    block(
+                        "approving a contract is the human's action (Gate 1). Do not run approve.sh and do "
+                        "not create or change approval files. Stop and ask the human to run "
+                        "./scripts/approve.sh in their own terminal."
+                    )
         rules = list(BASH_RULES) + [(p, "blocked_commands in harness.yml") for p in read_list(cfg, "blocked_commands")]
-        for pattern, reason in rules:
+        for text in texts:
+          for pattern, reason in rules:
             try:
-                hit = re.search(pattern, cmd)
+                hit = re.search(pattern, text)
             except re.error:
                 continue
+            if hit and reads_only(text):
+                continue  # a command that only reads cannot deploy: `grep fastlane file` is a search
             if hit:
+                note(pattern, text, hit)
                 block(
                     f"{reason}. This is a hard stop (deploy / release / migration class). "
                     "Finish the preparation, list it under APPROVAL NEEDED in the receipt, and stop. "
@@ -500,6 +669,16 @@ def main():
         if abs_target.startswith(abs_root + os.sep):
             rel = os.path.relpath(abs_target, abs_root).replace(os.sep, "/")
         else:
+            # Two places outside the project are the session's own: its scratchpad (helper files of a task,
+            # named as normal by the contract template) and Claude Code's memory for this project,
+            # ~/.claude/projects/<root with "/" as "-">/memory/.
+            if SCRATCHPAD.match(abs_target):
+                sys.exit(0)
+            memory = os.path.realpath(
+                os.path.expanduser("~/.claude/projects/" + abs_root.replace(os.sep, "-") + "/memory")
+            )
+            if abs_target.startswith(memory + os.sep):
+                sys.exit(0)
             block(f"path outside the project workspace: {target}")
         patterns = BUILTIN_PROTECTED + read_list(cfg, "protected_paths")
         low = rel.lower()
