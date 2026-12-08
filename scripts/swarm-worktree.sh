@@ -37,6 +37,8 @@
 # and tasks/.active is not in git.
 #
 # Test switches: SWARM_NO_SIM=1 skips simulators, SWARM_NO_OPEN=1 prints the window command instead of opening it,
+# `finish` does not repeat check.sh when the merged tree is exactly a tree that a green `check.sh --full` of a task
+# already checked (same fingerprint, see tasks/<task>/SEALED); SWARM_FORCE_CHECK=1 runs it anyway.
 # SWARM_NO_CHECK=1 skips check.sh in `finish`; SWARM_KEEP_FAILED=1 leaves a failed merge in place instead of taking it back.
 set -eu
 
@@ -441,7 +443,12 @@ EOF_ROWS
     done
     [ -n "$merged" ] || { echo "Nothing to finish."; exit 0; }
 
-    if [ -z "${SWARM_NO_CHECK:-}" ]; then
+    same=""
+    [ -n "${SWARM_FORCE_CHECK:-}" ] || [ ! -f .claude/hooks/seal.py ] || same="$(python3 .claude/hooks/seal.py checked 2>/dev/null || true)"
+    if [ -n "$same" ] && [ -z "${SWARM_NO_CHECK:-}" ]; then
+      echo "check.sh --full is not repeated: the merged tree is exactly the tree already checked green at $same."
+      printf '%s  finished%s without a second check: same tree as the green run at %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$merged" "$same" >> tasks/.swarm-journal.log
+    elif [ -z "${SWARM_NO_CHECK:-}" ]; then
       # the run belongs to the merge, not to any one task: keep it out of the task named in tasks/.active
       log="tasks/.swarm-merge.log"
       if [ -f tasks/.active ]; then mv tasks/.active tasks/.active.swarm; trap 'mv tasks/.active.swarm tasks/.active' EXIT; fi
@@ -462,7 +469,7 @@ EOF_ROWS
         fi
         git reset -q --hard "$start"
         printf '%s  check failed after merging%s; %s taken back from %s to %s\n' \
-          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$fresh" "$cur" "$failed" "$(git rev-parse --short "$start")" >> tasks/.swarm-land.log
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$fresh" "$cur" "$failed" "$(git rev-parse --short "$start")" >> tasks/.swarm-journal.log
         echo "check.sh --full FAILED after the merge. The merges of this run were taken back: $cur is at $(git rev-parse --short "$start") again." >&2
         echo "Taken back:$fresh. Their checkouts and branches are untouched, nothing is lost." >&2
         echo "The failing state was $failed (log: $log). To find the branch that breaks the check, land them one at a time:" >&2
@@ -473,7 +480,7 @@ EOF_ROWS
       sed -n '/=== check summary ===/,$p' "$log"
     fi
     if [ -n "$autoed" ]; then
-      printf '%s  merged without Gate 2 (auto_merge):%s; %s at %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$autoed" "$cur" "$(git rev-parse --short HEAD)" >> tasks/.swarm-land.log
+      printf '%s  merged without Gate 2 (auto_merge):%s; %s at %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$autoed" "$cur" "$(git rev-parse --short HEAD)" >> tasks/.swarm-journal.log
     fi
     for name in $merged; do do_remove "$name"; done
     # shellcheck disable=SC2086

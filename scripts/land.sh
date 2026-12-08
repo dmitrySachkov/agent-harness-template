@@ -8,6 +8,9 @@
 #   - check passed: deletes the task branch and leaves you on develop;
 #   - check failed: takes the merge back (develop returns to where it was), puts you back on the task branch
 #     and shows the end of the log. Nothing of the task is lost.
+# The check is not repeated when the merged tree is exactly the tree a green `check.sh --full` of a task already
+# checked (same fingerprint, recorded in tasks/<task>/SEALED): that happens when develop did not move while the task
+# was done. LAND_FORCE_CHECK=1 runs it anyway.
 # It never pushes. LAND_NO_CHECK=1 skips the check (for a test of the script itself).
 set -u
 cd "$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "land.sh: not inside a git repository" >&2; exit 2; }
@@ -37,7 +40,13 @@ if ! OUT="$(git merge --no-ff --no-edit "$BRANCH" 2>&1)"; then
   die "git could not merge $BRANCH into develop (see above). Nothing was changed; you are on $BRANCH."
 fi
 echo "merged $BRANCH into develop"
-if [ -z "${LAND_NO_CHECK:-}" ]; then
+SAME=""
+[ -n "${LAND_FORCE_CHECK:-}" ] || [ ! -f .claude/hooks/seal.py ] || SAME="$(python3 .claude/hooks/seal.py checked 2>/dev/null || true)"
+if [ -n "$SAME" ] && [ -z "${LAND_NO_CHECK:-}" ]; then
+  echo "check.sh --full is not repeated: the merged tree is exactly the tree already checked green at $SAME."
+  echo "(develop did not move while the task was done. To run it anyway:  LAND_FORCE_CHECK=1 ./scripts/land.sh)"
+  printf '%s  landed %s without a second check: same tree as the green run at %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BRANCH" "$SAME" >> tasks/.swarm-journal.log
+elif [ -z "${LAND_NO_CHECK:-}" ]; then
   LOG="tasks/.swarm-land.log"
   # the run belongs to the merge, not to the task named in tasks/.active
   if [ -f tasks/.active ]; then mv tasks/.active tasks/.active.land; trap 'mv tasks/.active.land tasks/.active' EXIT; fi

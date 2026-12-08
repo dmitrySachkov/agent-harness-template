@@ -134,6 +134,12 @@ if [ -n "$skipped" ]; then
 fi
 [ -n "$LOG" ] && echo "log: $LOG"
 
+# A full run of an open task leaves one line in tasks/<task>/SEALED (the record the agent cannot write): passed or
+# failed, on which state of the code. land.sh and swarm-worktree.sh finish read it: a merged tree that is exactly the
+# tree this run checked is not checked a second time.
+if [ -n "$LOG" ] && [ "$FULL" = "1" ] && [ -f .claude/hooks/seal.py ]; then
+  python3 .claude/hooks/seal.py note check full=1 result="$([ "$failed" -eq 1 ] && echo fail || echo pass)" >/dev/null 2>&1 || true
+fi
 if [ "$failed" -eq 1 ]; then echo "RESULT: FAIL"; exit 1; fi
 echo "RESULT: no failures (SKIPs are not passes)"
 exit 0
