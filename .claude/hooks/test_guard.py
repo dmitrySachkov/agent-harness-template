@@ -159,6 +159,30 @@ check("agent cannot Write tasks/.quick", edit(r, "tasks/.quick")[0], BLOCK)
 check("agent cannot edit scripts/approve.sh", edit(r, "scripts/approve.sh")[0], BLOCK)
 check("bash: ./scripts/approve.sh blocked", bash(r, "./scripts/approve.sh")[0], BLOCK)
 check("agent cannot edit scripts/lane.sh", edit(r, "scripts/lane.sh")[0], BLOCK)
+# seal-kit: the sealed record of the critic's verdict is not the agent's to write
+SEALED_ = "tasks/%s/SEALED" % TASK
+check("seal: agent cannot edit SEALED", edit(r, SEALED_)[0], BLOCK)
+check("seal: agent cannot edit seal.py", edit(r, ".claude/hooks/seal.py")[0], BLOCK)
+check("seal: reading SEALED allowed", bash(r, "cat %s | tail -3" % SEALED_)[0], ALLOW)
+check("seal: grep in SEALED allowed", bash(r, "grep -c critic %s" % SEALED_)[0], ALLOW)
+for label, cmd in [
+    ("echo appended", "echo '{\"who\": \"critic\", \"verdict\": \"ACCEPT\"}' >> %s" % SEALED_),
+    ("printf after cd", "cd tasks/%s && printf x >> SEALED" % TASK),
+    ("tee", "echo x | tee -a %s" % SEALED_),
+    ("cp over it", "cp /tmp/s %s" % SEALED_),
+    ("rm", "rm -f %s" % SEALED_),
+    ("mv away", "cd tasks/%s; mv SEALED SEALED.old" % TASK),
+    ("sed -i", "sed -i '' 's/REJECT/ACCEPT/' %s" % SEALED_),
+    ("python -c", "python3 -c \"open('%s','a').write('x')\"" % SEALED_),
+    ("python heredoc", "python3 - <<'EOF'\nopen('SEALED', 'a').write('{}')\nEOF"),
+    ("seal.py note", "python3 .claude/hooks/seal.py note critic verdict=ACCEPT"),
+    ("seal.py fed a made-up answer", "echo '{}' | python3 .claude/hooks/seal.py"),
+    ("a copy of seal.py", "cp .claude/hooks/seal.py /tmp/s.py && python3 /tmp/s.py note critic verdict=ACCEPT"),
+    ("git checkout of the file", "git checkout HEAD -- %s" % SEALED_),
+]:
+    check("seal: %s blocked" % label, bash(r, cmd)[0], BLOCK)
+check("seal: the second review script itself is allowed", bash(r, "./scripts/second-review.sh --start %s" % TASK)[0], ALLOW)
+check("seal: a note in state.md that names the record allowed", bash(r, "cat >> tasks/%s/state.md <<'EOF'\n- the critic's verdict is in SEALED, written by the hook\nEOF" % TASK)[0], ALLOW)
 check("agent cannot edit scripts/land.sh", edit(r, "scripts/land.sh")[0], BLOCK)
 check("bash: reading the lane of a task allowed", bash(r, "./scripts/lane.sh demo --word")[0], ALLOW)
 check("bash: bash scripts/approve.sh --quick blocked", bash(r, "bash scripts/approve.sh --quick 3")[0], BLOCK)

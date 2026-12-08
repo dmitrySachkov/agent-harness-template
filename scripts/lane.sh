@@ -7,6 +7,10 @@
 #   scripts/lane.sh <task> --rev <c>    a closed task, judged at commit <c> (default for a closed task: the commit that
 #                                       added its receipt.md)
 #   scripts/lane.sh <task> --word       one line for scripts: "<lane> <yes|no>"
+#   scripts/lane.sh <task> --sealed     also demand the sealed record (tasks/<task>/SEALED, written by the seal hook
+#                                       and by second-review.sh, closed to the agent): the last critic answer in it is
+#                                       ACCEPT, none is REJECT, the code has not changed since, and the second review
+#                                       ran after it with nothing confirmed or unclear. finish asks with --sealed.
 #
 # Lane (what kind of task it is):
 #   manual          a file under high_risk_paths (harness.yml) is changed, or a file of the harness itself (scripts/,
@@ -26,15 +30,16 @@
 set -u
 cd "${LANE_ROOT:-$(dirname "$0")/..}" || exit 2
 exec python3 - "$@" <<'LANE_PY'
-import fnmatch, glob, os, re, subprocess, sys
+import fnmatch, glob, json, os, re, subprocess, sys
 
-args, task, rev, word = sys.argv[1:], "", "", False
+args, task, rev, word, sealed = sys.argv[1:], "", "", False, False
 while args:
     a = args.pop(0)
     if a == "--rev" and args: rev = args.pop(0)
     elif a == "--word": word = True
+    elif a == "--sealed": sealed = True
     elif a.startswith("-"):
-        print("usage: lane.sh [<task>] [--rev <commit>] [--word]", file=sys.stderr)
+        print("usage: lane.sh [<task>] [--rev <commit>] [--word] [--sealed]", file=sys.stderr)
         sys.exit(2)
     else: task = a
 if not task:
@@ -178,6 +183,38 @@ else:
             else: facts.append("second review: %d [bug] finding(s), all refuted" % bugs)
         else: facts.append("second review: no [bug] findings")
     if read(T + "/receipt.md") is None: no.append("no receipt.md")
+    recs = []
+    for l in (read(T + "/SEALED") or "").splitlines():
+        try: recs.append(json.loads(l))
+        except ValueError: pass
+    crit = [(i, r) for i, r in enumerate(recs) if r.get("who") == "critic"]
+    if not sealed:
+        facts.append("sealed record: %s" % ("%d line(s), last critic answer %s" % (len(recs), crit[-1][1].get("verdict")) if crit else ("%d line(s), no critic answer" % len(recs) if recs else "none")))
+    else:
+        now = "n/a"
+        if not rev:
+            w = subprocess.run([sys.executable, ".claude/hooks/seal.py", "work"], capture_output=True)
+            now = w.stdout.decode().strip() or "n/a"
+        if not recs: no.append("sealed: no record (%s/SEALED). Is the seal hook registered in .claude/settings.json?" % T)
+        elif not crit: no.append("sealed: no critic answer in the record")
+        else:
+            at, last = crit[-1]
+            rejected = sum(1 for _, r in crit if r.get("verdict") == "REJECT")
+            if last.get("verdict") != "ACCEPT": no.append("sealed: the last critic answer is %s" % last.get("verdict"))
+            if rejected: no.append("sealed: %d critic answer(s) were REJECT" % rejected)
+            if not rev and last.get("work") != now: no.append("sealed: the code changed after the critic answered (work=%s then, %s now)" % (last.get("work"), now))
+            later = [(i, r) for i, r in enumerate(recs) if i > at]
+            runs = [(i, r) for i, r in later if r.get("who") == "second-review"]
+            if not runs: no.append("sealed: no second review after the critic's answer")
+            else:
+                ri, run = runs[-1]
+                if run.get("status") != "done": no.append("sealed: second review %s" % run.get("status"))
+                elif not rev and run.get("work") != now: no.append("sealed: the code changed after the second review")
+                elif run.get("bugs"):
+                    chk = [r for i, r in later if i > ri and r.get("who") == "finding-checker"]
+                    if not chk: no.append("sealed: %s [bug] finding(s), no finding-checker answer after the review" % run.get("bugs"))
+                    elif "confirmed" not in chk[-1]: no.append("sealed: the finding-checker gave no SUMMARY line")
+                    elif chk[-1]["confirmed"] or chk[-1]["unclear"]: no.append("sealed: %d CONFIRMED, %d UNCLEAR" % (chk[-1]["confirmed"], chk[-1]["unclear"]))
 merge = "no" if no else "yes"
 if word:
     print(lane, merge)

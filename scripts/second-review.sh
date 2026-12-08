@@ -54,7 +54,9 @@ mkdir -p "$STATE" || exit 2
 MODEL="${SECOND_REVIEW_MODEL:-$(setting second_review_model gpt-6.2-sol)}"
 EFFORT="${SECOND_REVIEW_EFFORT:-$(setting second_review_effort high)}"
 
-skip() { echo "SKIP: $1" > "$OUT"; echo "second review: SKIP: $1"; exit 0; }
+# One line in tasks/<task>/SEALED: the review ran (or was skipped) on this state of the code. Read by lane.sh --sealed.
+seal() { (cd "$ROOT" && [ -f .claude/hooks/seal.py ] && SEAL_TASK="$TASK" python3 .claude/hooks/seal.py note second-review "$@") >/dev/null 2>&1 || true; }
+skip() { echo "SKIP: $1" > "$OUT"; seal status=skip; echo "second review: SKIP: $1"; exit 0; }
 
 if [ "$MODE" = "start" ]; then
   rm -f "$OUT" "$T/second-review-check.md"
@@ -180,6 +182,7 @@ if [ "$RC" -eq 0 ] && grep -q '^FINDINGS' "$STATE/answer.md" 2>/dev/null; then
     cat "$STATE/answer.md"
   } > "$OUT"
   rm -f "$STATE/answer.md"
+  seal status=done bugs="$(grep -Ec '^[[:space:]]*-[[:space:]]*\[bug\]' "$OUT")"
   echo "second review: ready, $OUT: $(grep -Ec '^[[:space:]]*-[[:space:]]*\[bug\]' "$OUT") bug, $(grep -Ec '^[[:space:]]*-[[:space:]]*\[' "$OUT") findings in all"
   exit 0
 fi

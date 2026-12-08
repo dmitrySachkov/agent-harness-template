@@ -73,6 +73,16 @@ APPROVAL_RULES = [
     r"(>|\btee\b|\bcp\b|\bmv\b|\btouch\b|\bln\b|\brm\b|\bsed\s+-\S*i).*\bCHANGE-DECISIONS\b",
 ]
 
+# The sealed record of a task (tasks/<task>/SEALED): what the critic and the finding-checker answered and that the
+# second review ran. .claude/hooks/seal.py and scripts/second-review.sh write it; scripts/lane.sh --sealed decides
+# by it whether a script may merge the task. Same level as the rules above: reading is fine, and a command that
+# names the file or the sealing script is not the agent's to run.
+SEAL_RULES = [
+    r"\btasks/\S*SEALED\b",
+    r"(>|\btee\b|\bcp\b|\bmv\b|\btouch\b|\bln\b|\brm\b|\bsed\s+-\S*i|\bopen\s*\().*\bSEALED\b",
+    r"\bseal\.py\b",
+]
+
 # Commands that cannot write a file or start another program, whatever their arguments are.
 # Deliberately short: sed, awk, find, sort, git, xargs and every interpreter are absent, because
 # each of them can write or execute with the right flag. A command outside this list is judged
@@ -160,6 +170,7 @@ BUILTIN_PROTECTED = [
     "tasks/*/APPROVED",
     "tasks/*/APPROVED-CHANGES",
     "tasks/*/CHANGE-DECISIONS",
+    "tasks/*/SEALED",
     "tasks/.quick",
     "tasks/.guard.log",
     ".env",
@@ -821,6 +832,16 @@ def main():
                         "not create or change approval files. Stop and ask the human to run "
                         "./scripts/approve.sh in their own terminal. (If you were only editing a note that "
                         "mentions the script, make that edit with the Edit tool.)"
+                    )
+        for text in texts:
+            for pattern in SEAL_RULES:
+                m = re.search(pattern, text)
+                if m and not reads_only(text):
+                    note(pattern, text, m)
+                    block(
+                        "tasks/<task>/SEALED is the harness's own record of the critic's verdict and of the second "
+                        "review. It is written by the seal hook and by scripts/second-review.sh, never by you: do not "
+                        "write, move or delete it and do not run seal.py. Reading it (cat, grep) is fine."
                     )
         rules = list(BASH_RULES) + [(p, "blocked_commands in harness.yml") for p in read_list(cfg, "blocked_commands")]
         for text in texts:

@@ -15,7 +15,7 @@
 #                                             When the check fails, the merges of this run are taken back:
 #                                             the branch returns to where it was, the checkouts stay.
 #                                             With `auto_merge: on` in harness.yml: a checkout that is not committed
-#                                             yet, and for which scripts/lane.sh says "merge: yes", is committed by
+#                                             yet, and for which scripts/lane.sh --sealed says "merge: yes", is committed by
 #                                             this script and merged with the rest. You read its receipt afterwards.
 #   scripts/swarm-worktree.sh add <name>      create ../<repo>-<name> on branch task/<name> (no window)
 #   scripts/swarm-worktree.sh list            show the checkouts
@@ -401,7 +401,7 @@ EOF_ROWS
       [ -d "$dest" ] || { echo "skip $branch: no checkout at $dest"; continue; }
       if [ -n "$(git -C "$dest" status --porcelain)" ]; then
         # The lane is judged by the script of THIS checkout (the main one), on the files of the task's checkout.
-        says=""; [ -z "$auto_on" ] || says="$(LANE_ROOT="$dest" ./scripts/lane.sh --word 2>/dev/null | tail -n 1)"
+        says=""; [ -z "$auto_on" ] || says="$(LANE_ROOT="$dest" ./scripts/lane.sh --sealed --word 2>/dev/null | tail -n 1)"
         case "$says" in
           "auto yes"|"release-check yes")
             task="$(cat "$dest/tasks/.active" 2>/dev/null || true)"
@@ -414,7 +414,7 @@ EOF_ROWS
               echo "wait $name: lane.sh allows the merge, but the commit in $dest failed; commit it yourself"; waiting="$waiting $name"; continue
             fi ;;
           *)
-            why=""; [ -z "$auto_on" ] || why="$(LANE_ROOT="$dest" ./scripts/lane.sh 2>/dev/null | awk '/^merge: no/{f=1;next} f&&/^   - /{sub(/^   - /,"");print;exit}')"
+            why=""; [ -z "$auto_on" ] || why="$(LANE_ROOT="$dest" ./scripts/lane.sh --sealed 2>/dev/null | awk '/^merge: no/{f=1;next} f&&/^   - /{sub(/^   - /,"");print;exit}')"
             echo "wait $name: uncommitted changes in $dest (Gate 2 is yours${says:+: lane.sh says \"$says\"}${why:+, $why})"; waiting="$waiting $name"; continue ;;
         esac
       fi
