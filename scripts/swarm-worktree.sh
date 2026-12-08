@@ -59,6 +59,14 @@ valid_name() { printf '%s' "$1" | grep -Eq '^[a-z0-9][a-z0-9-]*$'; }
 dest_of()    { printf '%s/%s-%s' "$(dirname "$ROOT")" "$REPO" "$1"; }
 have_sim()   { xcrun simctl list devices | grep -Fq "    $1 ("; }
 is_merged()  { git branch --merged | grep -Eq "^[*+ ] +$1\$"; }
+# Branch model: task branches start from develop and are merged into develop. In a repository that has a develop
+# branch, checkouts are made and finished only while the main checkout is on it. Without develop, as before.
+need_develop() {
+  git show-ref --verify --quiet refs/heads/develop || return 0
+  [ "$(git branch --show-current)" = "develop" ] && return 0
+  echo "The main checkout is on '$(git branch --show-current)', not on develop. Task branches start from develop and are merged into it:  git switch develop" >&2
+  exit 1
+}
 
 do_add() {
   name="$1"; dest="$(dest_of "$name")"; branch="task/$name"; sim="$DEVICE swarm-$name"
@@ -325,6 +333,7 @@ case "$CMD" in
   add)
     NAME="${2:-}"
     valid_name "$NAME" || { echo "Name: lowercase letters, digits and dashes, got: '$NAME'" >&2; exit 64; }
+    need_develop
     [ -z "$(git status --porcelain)" ] || echo "NOTE: the main checkout has uncommitted changes. The new checkout starts from the last commit, without them."
     do_add "$NAME"
     echo
@@ -340,6 +349,7 @@ case "$CMD" in
 
   launch)
     [ -s "$PLAN" ] || { echo "No $PLAN. Ask the agent in this checkout: /swarm <the tasks>, or write it by hand: name | what to do" >&2; exit 1; }
+    need_develop
     [ -z "$(git status --porcelain)" ] || echo "NOTE: the main checkout has uncommitted changes. The new checkouts start from the last commit, without them."
     rows="$(plan_rows)" || exit 64
     [ -n "$rows" ] || { echo "$PLAN has no tasks." >&2; exit 1; }
@@ -375,6 +385,7 @@ EOF_ROWS
     ;;
 
   finish)
+    need_develop
     [ -z "$(git status --porcelain)" ] || { echo "The main checkout has uncommitted changes. Commit or put them aside first." >&2; exit 1; }
     cur="$(git branch --show-current)"
     merged=""; waiting=""

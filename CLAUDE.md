@@ -64,3 +64,7 @@ If the task needs one of these, finish the preparation, write it under APPROVAL 
 - When something fails for a reason the harness could have prevented, run `/retro` instead of just fixing the output.
 - For broad searches across many files, use the `Explore` subagent (cheap, read-only) instead of reading files one by one in the main session.
 - The model is set in `harness.yml` (`model:`) and the advisor next to it (`advisor:`), with an optional per-task model override in the contract. You cannot switch either, and this file does not select them. If the session starts with a MODEL MISMATCH message, tell the human in your first reply and do not start work until they switch or confirm. An ADVISOR DRIFT message means `harness.yml` and `.claude/settings.json` disagree about the advisor: tell the human in your first reply; work may continue.
+
+## Branches
+- Work on a task is committed on its own branch, `task/<id>`, made from `develop`. `develop` and `main` are moved only by the human or by the scripts the human runs (`scripts/land.sh`, `scripts/swarm-worktree.sh finish`, `scripts/night.sh`).
+- The hook blocks commit, merge, rebase, reset and pull on `develop`, `main` and `master`, and every push to `main`. The rule is on once the repository has a `develop` branch.

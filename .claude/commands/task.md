@@ -8,7 +8,7 @@ Start a new task from this request: $ARGUMENTS
 Do exactly this, then stop:
 
 1. Read `CLAUDE.md`, `harness.yml`, `docs/architecture.md` and `tasks/lessons.md`. Skim only what the request touches elsewhere in the repo (use the map in `CLAUDE.md`; do not read everything).
-2. Create `tasks/<YYYY-MM-DD>-<short-slug>/` by copying only `contract.md` and `state.md` from `tasks/_TEMPLATE/` (not `receipt.md`: `/receipt` creates it from the template at the end, so an empty template never sits in the task folder). Write the directory name into `tasks/.active`.
+2. Create `tasks/<YYYY-MM-DD>-<short-slug>/` by copying only `contract.md` and `state.md` from `tasks/_TEMPLATE/` (not `receipt.md`: `/receipt` creates it from the template at the end, so an empty template never sits in the task folder). Write the directory name into `tasks/.active`. **Branch.** If the repository has a `develop` branch and `git branch --show-current` says `develop`, `main` or `master`, first create the task's branch and stay on it: `git switch -c task/<short-slug>`. In a swarm or night checkout you are already on the task's branch: create nothing. Never commit on `develop` or `main`: the hook blocks it, and the human lands the branch with `scripts/land.sh`.
 3. Fill `contract.md` from the request and what you found:
    - Objective: the outcome that must exist, in one or two sentences.
    - Scope (in) and Out of scope / must not change: concrete files, modules, behaviors.

@@ -580,6 +580,94 @@ check("memory: the project's folder outside memory/ blocked", outside(os.path.di
 check("outside: a sibling project is still blocked", outside(os.path.dirname(os.path.realpath(r)) + "/elsewhere/a.swift"), BLOCK)
 shutil.rmtree(r)
 
+
+# --- branch model: develop and main are not moved by the agent --------------------------------------
+def git(root, *a):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"] + list(a),
+                          cwd=root, capture_output=True, text=True)
+
+r = make_project()
+set_active(r)
+git(r, "init", "-q", "-b", "main")
+git(r, "add", "-A")
+git(r, "commit", "-q", "-m", "init")
+check("branch: the agent cannot edit scripts/land.sh", edit(r, "scripts/land.sh")[0], BLOCK)
+check("branch: no develop branch, the rule is off (commit on main)", bash(r, "git commit -m x")[0], ALLOW)
+git(r, "branch", "develop")
+check("branch: with develop, commit on main blocked", bash(r, "git commit -m x")[0], BLOCK)
+check("branch: on main, bare push blocked", bash(r, "git push")[0], BLOCK)
+check("branch: on main, reading git is allowed", bash(r, "git status --porcelain; git log --oneline -3; git diff --stat")[0], ALLOW)
+git(r, "switch", "-q", "develop")
+for label, cmd in [
+    ("commit", "git commit -m x"),
+    ("add, then commit", "git add -A; git commit -m x"),
+    ("commit --amend", "git commit --amend --no-edit"),
+    ("merge", "git merge --no-edit task/x"),
+    ("rebase", "git rebase main"),
+    ("reset --hard", "git reset --hard HEAD~1"),
+    ("cherry-pick", "git cherry-pick abc123"),
+    ("revert", "git revert HEAD"),
+    ("pull", "git pull"),
+    ("commit with -C .", "git -C . commit -m x"),
+    ("commit with -c", "git -c user.name=a commit -m x"),
+    ("commit behind env", "env GIT_AUTHOR_NAME=a git commit -m x"),
+    ("commit behind an assignment", "GIT_AUTHOR_NAME=a git commit -m x"),
+    ("commit after cd", "cd . && git commit -m x"),
+    ("commit in bash -c", 'bash -c "git add -A && git commit -m x"'),
+    ("commit in a subshell", "(git commit -m x)"),
+    ("commit in a command substitution", 'echo "$(git commit -m x)"'),
+    ("commit after a pipe", "echo y | git commit -F -"),
+    ("commit on the second line", "git add -A\ngit commit -m x"),
+    ("commit by full path", "/usr/bin/git commit -m x"),
+    ("push to main", "git push origin main"),
+    ("push HEAD to main", "git push origin HEAD:main"),
+    ("push to refs/heads/master", "git push origin develop:refs/heads/master"),
+    ("push --all", "git push --all origin"),
+    ("delete develop", "git branch -D develop"),
+    ("force main", "git branch -f main HEAD"),
+    ("re-create develop", "git switch -C develop"),
+    ("checkout -B main", "git checkout -B main"),
+    ("update-ref of main", "git update-ref refs/heads/main HEAD"),
+]:
+    check("branch: on develop, %s blocked" % label, bash(r, cmd)[0], BLOCK)
+for label, cmd in [
+    ("status, log, diff", "git status; git log --oneline -3; git diff"),
+    ("a new task branch", "git switch -c task/demo"),
+    ("add", "git add -A"),
+    ("stash list", "git stash list"),
+    ("push of develop", "git push origin develop"),
+    ("a search for the words", "grep -rn 'git commit' docs"),
+    ("echo of the words", "echo git commit -m x"),
+    ("the words written into state.md", "cat >> tasks/%s/state.md <<'EOF'\nthe human runs git commit and git merge\nEOF" % TASK),
+    ("a new branch from main", "git branch task/other main"),
+    ("delete of a task branch", "git branch -D task/old"),
+]:
+    check("branch: on develop, %s allowed" % label, bash(r, cmd)[0], ALLOW)
+bash(r, "git commit -m x")
+last = json.loads(open(os.path.join(r, "tasks", ".guard.log"), encoding="utf-8").read().strip().splitlines()[-1])
+check("branch: the log names the rule", (last.get("rule"), last.get("hit")), ("branch", "git commit on develop"))
+git(r, "switch", "-q", "-c", "task/demo")
+for label, cmd in [
+    ("commit", "git add -A && git commit -m x"),
+    ("merge of develop into the task", "git merge --no-edit develop"),
+    ("reset", "git reset HEAD~1"),
+    ("push of the task branch", "git push -u origin task/demo"),
+]:
+    check("branch: on a task branch, %s allowed" % label, bash(r, cmd)[0], ALLOW)
+check("branch: on a task branch, push to main blocked", bash(r, "git push origin task/demo:main")[0], BLOCK)
+check("branch: on a task branch, deleting develop blocked", bash(r, "git branch -D develop")[0], BLOCK)
+wt = r + "-wt"
+git(r, "worktree", "add", "-q", "-b", "task/wt", wt)
+git(r, "switch", "-q", "develop")
+check("branch: from develop, a commit in another checkout (task branch) allowed", bash(r, "git -C %s commit -m x" % wt)[0], ALLOW)
+check("branch: cd into the task checkout, then commit, allowed", bash(r, "cd %s && git commit -m x" % wt)[0], ALLOW)
+check("branch: from the task checkout, commit there allowed", guard(wt, "bash", {"command": "git commit -m x"})[0], ALLOW)
+check("branch: from the task checkout, a commit into the develop checkout blocked", guard(wt, "bash", {"command": "git -C %s commit -m x" % r})[0], BLOCK)
+check("branch: from the task checkout, cd to develop and merge blocked", guard(wt, "bash", {"command": "cd %s && git merge --no-edit task/wt" % r})[0], BLOCK)
+check("branch: from the task checkout, cd on its own line, then merge, blocked", guard(wt, "bash", {"command": "cd %s\ngit merge --no-edit task/wt" % r})[0], BLOCK)
+shutil.rmtree(wt, ignore_errors=True)
+shutil.rmtree(r)
+
 print()
 print("%d passed, %d failed" % (results.count(True), results.count(False)))
 sys.exit(0 if all(results) else 1)

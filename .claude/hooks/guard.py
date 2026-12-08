@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 
@@ -151,6 +152,7 @@ BUILTIN_PROTECTED = [
     ".claude/agents/critic.md",
     ".claude/agents/contract-reviewer.md",
     "scripts/approve.sh",
+    "scripts/land.sh",
     "tasks/*/APPROVED",
     "tasks/*/APPROVED-CHANGES",
     "tasks/*/CHANGE-DECISIONS",
@@ -336,6 +338,109 @@ def judged(cmd):
                 text = text + "\n" + "\n".join(bodies)
         out.append(text)
     return out
+
+
+# Branch model. In a repository that has a `develop` branch: work happens on a task branch (task/<id>) made from
+# develop; develop, main and master are moved only by the human, or by the scripts the human runs
+# (swarm-worktree.sh finish, night.sh, land.sh, release.sh). So on those three branches the agent does not commit,
+# merge, rebase, reset, cherry-pick, revert, apply mail or pull; it never pushes to main or master; and it does not
+# force, delete or re-create those branches. A repository without `develop` has not adopted the model: the rule is off.
+PROTECTED_BRANCHES = ("main", "master", "develop")
+GIT_MOVES = {"commit", "merge", "rebase", "reset", "cherry-pick", "revert", "am", "pull"}
+GIT_WRAPPERS = {"env", "command", "nohup", "time", "exec", "sudo", "caffeinate"}
+GIT_ANY = re.compile(r"\bgit\b[^|;&\n]*?\b(commit|merge|rebase|reset|cherry-pick|revert|am|pull|push|update-ref)\b")
+
+
+def git_out(args, cwd):
+    try:
+        p = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, timeout=5)
+        return p.stdout.strip() if p.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def git_calls(text):
+    """The git commands of one piece of the line: [(subcommand, its arguments, the -C directory or None)].
+    A piece the lexer cannot read, or one that hides a command in $(...) or backticks, is searched as plain text."""
+    calls = []
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        tokens = None
+    if tokens is None or "$(" in text or "`" in text:
+        calls += [(m.group(1), [], None) for m in GIT_ANY.finditer(text)]
+        if tokens is None:
+            return calls
+    simple, cur = [], []
+    for tok in tokens:
+        if tok and all(c in "();<>|&" for c in tok):
+            if "|" in tok or "(" in tok or ")" in tok or tok in ("&", "&&", ";"):
+                simple.append(cur)
+                cur = []
+            continue
+        cur.append(tok)
+    simple.append(cur)
+    for words in simple:
+        i = 0
+        while i < len(words) and (re.match(r"^[A-Za-z_]\w*=", words[i]) or words[i] in GIT_WRAPPERS
+                                  or (i and words[i].startswith("-") and words[i - 1] in GIT_WRAPPERS)):
+            i += 1
+        if i >= len(words):
+            continue
+        if words[i] in ("bash", "sh", "zsh") and "-c" in words[i + 1:]:
+            k = words.index("-c", i + 1)
+            if k + 1 < len(words):
+                for inner in judged(words[k + 1]):
+                    calls += git_calls(inner)
+            continue
+        if os.path.basename(words[i]) != "git":
+            continue
+        i += 1
+        cdir = None
+        while i < len(words) and words[i].startswith("-"):
+            if words[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") and i + 1 < len(words):
+                if words[i] == "-C":
+                    cdir = words[i + 1]
+                i += 2
+            else:
+                i += 1
+        if i < len(words):
+            calls.append((words[i], words[i + 1:], cdir))
+    return calls
+
+
+def branch_rule(texts, cwd):
+    """None, or (what, branch) for the first git command of the line that the branch model forbids."""
+    cur = cwd
+    for text in texts:
+        for sub, args, cdir in git_calls(text):
+            where = os.path.normpath(os.path.join(cur, os.path.expanduser(cdir))) if cdir else cur
+            if not git_out(["rev-parse", "--verify", "--quiet", "refs/heads/develop"], where):
+                continue
+            br = git_out(["branch", "--show-current"], where)
+            flags = [a for a in args if a.startswith("-")]
+            names = [a for a in args if not a.startswith("-")]
+            if sub in GIT_MOVES and br in PROTECTED_BRANCHES:
+                return "git " + sub, br
+            if sub == "push":
+                dests = [re.sub(r"^refs/heads/", "", r.split(":")[-1].lstrip("+")) for r in names[1:]]
+                if any(d in ("main", "master") for d in dests) or "--all" in flags or "--mirror" in flags or (
+                        not dests and br in ("main", "master")):
+                    return "git push to main", br
+            if sub == "branch" and any(n in PROTECTED_BRANCHES for n in names) and any(
+                    f in ("--force", "--delete", "--move") or (not f.startswith("--") and set(f[1:]) & set("fdDmM")) for f in flags):
+                return "git branch " + " ".join(flags), br
+            if sub in ("switch", "checkout") and any(f in ("-C", "-B") for f in flags) and any(n in PROTECTED_BRANCHES for n in names):
+                return "git %s %s" % (sub, " ".join(flags)), br
+            if sub == "update-ref" and (not args or any(re.search(r"refs/heads/(main|master|develop)$", a) for a in args)):
+                return "git update-ref", br
+        # a piece that is only `cd <dir>` moves the next pieces there
+        m = re.match(r"^\s*cd\s+(\"[^\"$`]+\"|'[^']+'|[^\s;&|$`\"']+)\s*$", text)
+        if m:
+            cur = os.path.normpath(os.path.join(cur, os.path.expanduser(m.group(1).strip("\"'"))))
+    return None
 
 
 LOG_CTX = {}  # filled in main(): root, mode, what; for a bash block also rule and hit
@@ -660,6 +765,15 @@ def main():
                     "Finish the preparation, list it under APPROVAL NEEDED in the receipt, and stop. "
                     "The human runs it."
                 )
+        hit = branch_rule(texts, data.get("cwd") or root)
+        if hit:
+            LOG_CTX.update(rule="branch", hit="%s on %s" % hit)
+            block(
+                "Branch rule: `%s` while the checkout is on `%s`. Work is committed on a task branch (task/<id>, made "
+                "from develop); develop and main are moved only by the human or by the scripts the human runs "
+                "(swarm-worktree.sh finish, night.sh, land.sh). If you are in the main checkout with a new task, create "
+                "its branch first: git switch -c task/<id>. Otherwise stop and tell the human what has to be merged." % hit
+            )
     elif mode == "path":
         target = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
         if not target:
