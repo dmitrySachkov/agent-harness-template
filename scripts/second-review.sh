@@ -13,11 +13,19 @@
 # What the reviewer sees: a copy of the working tree in a temporary folder (tracked and untracked files, none
 # above 1 MB), without AGENTS.md, CLAUDE.md, .claude, .codex and without tasks/, except this task's contract.md
 # and diff.patch. It cannot write anywhere (read-only sandbox), and the copy is deleted afterwards.
+# What the reviewer reads from that copy goes to the model's vendor. So files that look like secrets or keys are
+# never copied: .env and .env.*, *.pem, *.p8, *.p12, *.pfx, *.key, *.keystore, *.jks, *.mobileprovision,
+# GoogleService-Info.plist, google-services.json, .netrc, .npmrc, .pypirc, *.tfvars, id_rsa*, id_ed25519*, and any
+# non-source file with "secret", "credential" or "serviceaccount" in its name. The result names what was held back.
 # Rubric: scripts/second-review-rubric.md. Defaults: model gpt-6.2-sol, reasoning effort high.
 # Optional lines in harness.yml (edit by hand):
 #   second_review: off                  turn it off for this project
 #   second_review_model: gpt-6.2-sol
 #   second_review_effort: high
+#   second_review_exclude:              more paths to keep out of the copy (globs relative to the repo root)
+#     - "functions/config/**"
+#   second_review_include:              files of the list above that hold no secret and may be copied (exact globs)
+#     - "functions/.env"
 set -u
 cd "$(dirname "$0")/.." || exit 2
 ROOT="$(pwd)"
@@ -83,15 +91,53 @@ command -v python3 >/dev/null 2>&1 || skip "python3 not found"
 
 WORK="$(mktemp -d)" || skip "mktemp failed"
 trap 'rm -rf "$WORK"' EXIT
-python3 - "$ROOT" "$WORK" "$TASK" <<'PY' || skip "could not copy the working tree"
+python3 - "$ROOT" "$WORK" "$TASK" "$STATE/held.txt" <<'PY' || skip "could not copy the working tree"
 import os, shutil, subprocess, sys
 root, work, task = sys.argv[1:4]
 names = subprocess.run(["git", "-C", root, "ls-files", "-z", "-co", "--exclude-standard"],
                        capture_output=True, check=True).stdout.decode("utf-8", "surrogateescape").split("\0")
 drop_dirs = (".claude/", ".codex/", "tasks/")
 drop_files = ("AGENTS.md", "CLAUDE.md")
+import fnmatch, re
+SECRET_NAMES = [".env", ".env.*", "*.pem", "*.p8", "*.p12", "*.pfx", "*.key", "*.keystore", "*.jks", "*.mobileprovision",
+                "googleservice-info.plist", "google-services.json", ".netrc", ".npmrc", ".pypirc", "*.tfvars",
+                "id_rsa*", "id_ed25519*"]
+SECRET_WORDS = ("secret", "credential", "serviceaccount", "service-account", "service_account")
+SOURCE_EXT = (".swift", ".m", ".mm", ".h", ".hpp", ".c", ".cc", ".cpp", ".cs", ".kt", ".java", ".ts", ".tsx", ".js", ".jsx",
+              ".py", ".rb", ".go", ".rs", ".md")
+def yaml_list(key):
+    out, on = [], False
+    try:
+        for line in open(os.path.join(root, "harness.yml"), encoding="utf-8", errors="replace"):
+            if line.startswith(key + ":"):
+                on = True
+            elif on:
+                m = re.match(r'\s+-\s*"?([^"#\n]+?)"?\s*(#.*)?$', line)
+                if m:
+                    out.append(m.group(1))
+                elif line.strip() and not line.startswith((" ", "#")):
+                    on = False
+    except OSError:
+        pass
+    return out
+extra, allowed = yaml_list("second_review_exclude"), yaml_list("second_review_include")
+def held(rel):
+    if any(fnmatch.fnmatchcase(rel, g) for g in extra):
+        return True
+    if any(fnmatch.fnmatchcase(rel, g) for g in allowed):
+        return False
+    base = os.path.basename(rel).lower()
+    if any(fnmatch.fnmatchcase(base, p) for p in SECRET_NAMES):
+        return True
+    if any(w in base for w in SECRET_WORDS) and not base.endswith(SOURCE_EXT):
+        return True
+    return False
+kept_back = []
 for rel in names:
     if not rel or rel.startswith(drop_dirs) or rel in drop_files:
+        continue
+    if held(rel):
+        kept_back.append(rel)
         continue
     src = os.path.join(root, rel)
     try:
@@ -106,6 +152,7 @@ tdir = os.path.join(work, "tasks", task)
 os.makedirs(tdir, exist_ok=True)
 for name in ("contract.md", "diff.patch"):
     shutil.copyfile(os.path.join(root, "tasks", task, name), os.path.join(tdir, name))
+open(sys.argv[4], "w", encoding="utf-8").write("\n".join(kept_back))
 PY
 (cd "$WORK" && git init -q . >/dev/null 2>&1)
 
@@ -127,6 +174,8 @@ kill "$WPID" 2>/dev/null
 if [ "$RC" -eq 0 ] && grep -q '^FINDINGS' "$STATE/answer.md" 2>/dev/null; then
   {
     echo "SECOND REVIEW model=$(sed -n 's/^model: //p' "$STATE/codex.log" | head -1) effort=$(sed -n 's/^reasoning effort: //p' "$STATE/codex.log" | head -1) at $(date -u +%Y-%m-%dT%H:%M:%SZ). Advisory: no verdict, nothing here is checked yet."
+    HELD="$(grep -c . "$STATE/held.txt" 2>/dev/null || true)"
+    echo "Kept out of the reviewer's copy as possible secrets: ${HELD:-0} file(s)$([ "${HELD:-0}" = "0" ] || echo ": $(tr '\n' ' ' < "$STATE/held.txt" | cut -c1-400)")"
     echo
     cat "$STATE/answer.md"
   } > "$OUT"
