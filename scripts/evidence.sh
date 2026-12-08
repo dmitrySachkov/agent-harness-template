@@ -249,6 +249,7 @@ if os.path.exists(mpath):
         marks = list(re.finditer(r"(?:Ответ|Answer)\**\s*(\([^)]*\))?\s*:", text))
         ans = text[marks[-1].end():].strip() if marks else ""
         word = re.sub(r"[\s_*`.…]+", " ", ans).strip().lower()
+        word = re.sub(r"^[«»\"'“”„‚‘’(\[]+\s*", "", word)  # «да, есть текст» is a yes
         if not word or "/" in word[:24]:
             man_bad += 1
             print(f"{cid:<5} PROBLEM  manual case has no answer ({mpath}:{n}); state.md cannot stand in for it")

@@ -156,6 +156,7 @@ BUILTIN_PROTECTED = [
     ".claude/agents/contract-reviewer.md",
     "scripts/approve.sh",
     "scripts/land.sh",
+    "scripts/lane.sh",
     "tasks/*/APPROVED",
     "tasks/*/APPROVED-CHANGES",
     "tasks/*/CHANGE-DECISIONS",

@@ -14,6 +14,9 @@
 #                                             then remove the merged checkouts. Stops at a merge conflict.
 #                                             When the check fails, the merges of this run are taken back:
 #                                             the branch returns to where it was, the checkouts stay.
+#                                             With `auto_merge: on` in harness.yml: a checkout that is not committed
+#                                             yet, and for which scripts/lane.sh says "merge: yes", is committed by
+#                                             this script and merged with the rest. You read its receipt afterwards.
 #   scripts/swarm-worktree.sh add <name>      create ../<repo>-<name> on branch task/<name> (no window)
 #   scripts/swarm-worktree.sh list            show the checkouts
 #   scripts/swarm-worktree.sh remove <name>   after the branch is merged: remove the checkout, its simulator and the branch
@@ -391,12 +394,29 @@ EOF_ROWS
     [ -z "$(git status --porcelain)" ] || { echo "The main checkout has uncommitted changes. Commit or put them aside first." >&2; exit 1; }
     cur="$(git branch --show-current)"
     start="$(git rev-parse HEAD)"
-    merged=""; waiting=""; fresh=""
+    merged=""; waiting=""; fresh=""; autoed=""
+    auto_on=""; grep -Eq '^auto_merge:[[:space:]]*"?(on|true|yes)"?[[:space:]]*(#.*)?$' harness.yml 2>/dev/null && [ -x scripts/lane.sh ] && auto_on=1
     for branch in $(git for-each-ref --format='%(refname:short)' 'refs/heads/task/*'); do
       name="${branch#task/}"; dest="$(dest_of "$name")"
       [ -d "$dest" ] || { echo "skip $branch: no checkout at $dest"; continue; }
       if [ -n "$(git -C "$dest" status --porcelain)" ]; then
-        echo "wait $name: uncommitted changes in $dest (Gate 2 not done yet)"; waiting="$waiting $name"; continue
+        # The lane is judged by the script of THIS checkout (the main one), on the files of the task's checkout.
+        says=""; [ -z "$auto_on" ] || says="$(LANE_ROOT="$dest" ./scripts/lane.sh --word 2>/dev/null | tail -n 1)"
+        case "$says" in
+          "auto yes"|"release-check yes")
+            task="$(cat "$dest/tasks/.active" 2>/dev/null || true)"
+            title="$(sed -n 's/^# Contract:[[:space:]]*//p' "$dest/tasks/$task/contract.md" 2>/dev/null | head -n 1)"
+            if git -C "$dest" add -A >/dev/null 2>&1 && git -C "$dest" commit -q \
+                 -m "$name: ${title:-task $task}" \
+                 -m "Committed by swarm-worktree.sh finish, not by hand: lane ${says% yes}, every merge condition of scripts/lane.sh held. Receipt: tasks/$task/receipt.md" >/dev/null 2>&1; then
+              echo "auto $name: lane ${says% yes}, committed by this script"; autoed="$autoed $name"
+            else
+              echo "wait $name: lane.sh allows the merge, but the commit in $dest failed; commit it yourself"; waiting="$waiting $name"; continue
+            fi ;;
+          *)
+            why=""; [ -z "$auto_on" ] || why="$(LANE_ROOT="$dest" ./scripts/lane.sh 2>/dev/null | awk '/^merge: no/{f=1;next} f&&/^   - /{sub(/^   - /,"");print;exit}')"
+            echo "wait $name: uncommitted changes in $dest (Gate 2 is yours${says:+: lane.sh says \"$says\"}${why:+, $why})"; waiting="$waiting $name"; continue ;;
+        esac
       fi
       if [ "$(git rev-list --count "$cur..$branch")" = "0" ]; then
         base="$(cat "$(cd "$dest" && cd "$(git rev-parse --git-dir)" && pwd)/swarm-base" 2>/dev/null || true)"
@@ -452,11 +472,15 @@ EOF_ROWS
       fi
       sed -n '/=== check summary ===/,$p' "$log"
     fi
+    if [ -n "$autoed" ]; then
+      printf '%s  merged without Gate 2 (auto_merge):%s; %s at %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$autoed" "$cur" "$(git rev-parse --short HEAD)" >> tasks/.swarm-land.log
+    fi
     for name in $merged; do do_remove "$name"; done
     # shellcheck disable=SC2086
     plan_mark_done $merged
     echo
     echo "Finished:$merged"
+    [ -z "$autoed" ] || echo "Committed by this script, not by you (read their receipts under tasks/):$autoed"
     [ -z "$waiting" ] || echo "Still open:$waiting"
     if [ -s "$PLAN" ] && rows="$(plan_rows 2>/dev/null)"; then
       if ! printf '%s\n' "$rows" | grep -q "^todo"; then
