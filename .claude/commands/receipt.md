@@ -19,6 +19,7 @@ Write `T/receipt.md` using `tasks/_TEMPLATE/receipt.md`. The rule: **only what t
 - DECISIONS: from `state.md`, with the reason for each.
 - ADVISOR: how many times the advisor was consulted and on what, from the entries in `state.md`. Write UNVERIFIED if `state.md` has no record: the harness cannot see the live advisor state.
 - RISKS: from the critic's findings (minor/major left open) and your own honest concerns.
+- SECOND REVIEW (no section of its own: it goes into RISKS and NOT VERIFIED). If `T/second-review-check.md` exists: copy into RISKS every line of it that starts with `- CONFIRMED` or `- UNCLEAR`, word for word, each prefixed with `second review:`, and its SUMMARY line. If `T/second-review.md` has findings but no bug among them, write in RISKS `second review: no bug findings`. In both cases add one line with the count of findings nobody checked (weak-test, untested, question) and the path `T/second-review.md`; do not copy them. If `T/second-review.md` starts with `SKIP` or does not exist, add to NOT VERIFIED: `second review: <its first line, or "not run">`. Never state a second-review result from memory.
 - APPROVAL NEEDED: every deploy, release, migration or other hard-stop action that still has to be done by a human, with the exact command or step. Also the commit itself.
 - VERDICT: the first line of `verdict.md`.
 
