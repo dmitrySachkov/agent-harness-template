@@ -12,6 +12,8 @@
 #                                             show it and ask y/N (no need for a second terminal per checkout)
 #   scripts/swarm-worktree.sh finish          merge every committed task branch, run check.sh --full once,
 #                                             then remove the merged checkouts. Stops at a merge conflict.
+#                                             When the check fails, the merges of this run are taken back:
+#                                             the branch returns to where it was, the checkouts stay.
 #   scripts/swarm-worktree.sh add <name>      create ../<repo>-<name> on branch task/<name> (no window)
 #   scripts/swarm-worktree.sh list            show the checkouts
 #   scripts/swarm-worktree.sh remove <name>   after the branch is merged: remove the checkout, its simulator and the branch
@@ -32,7 +34,7 @@
 # and tasks/.active is not in git.
 #
 # Test switches: SWARM_NO_SIM=1 skips simulators, SWARM_NO_OPEN=1 prints the window command instead of opening it,
-# SWARM_NO_CHECK=1 skips check.sh in `finish`.
+# SWARM_NO_CHECK=1 skips check.sh in `finish`; SWARM_KEEP_FAILED=1 leaves a failed merge in place instead of taking it back.
 set -eu
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -388,7 +390,8 @@ EOF_ROWS
     need_develop
     [ -z "$(git status --porcelain)" ] || { echo "The main checkout has uncommitted changes. Commit or put them aside first." >&2; exit 1; }
     cur="$(git branch --show-current)"
-    merged=""; waiting=""
+    start="$(git rev-parse HEAD)"
+    merged=""; waiting=""; fresh=""
     for branch in $(git for-each-ref --format='%(refname:short)' 'refs/heads/task/*'); do
       name="${branch#task/}"; dest="$(dest_of "$name")"
       [ -d "$dest" ] || { echo "skip $branch: no checkout at $dest"; continue; }
@@ -405,7 +408,7 @@ EOF_ROWS
         continue
       fi
       if git merge --no-edit "$branch" >/dev/null 2>&1; then
-        echo "merged $branch"; merged="$merged $name"
+        echo "merged $branch"; merged="$merged $name"; fresh="$fresh $name"
       else
         echo
         echo "CONFLICT merging $branch. Stopped; nothing was removed." >&2
@@ -425,8 +428,26 @@ EOF_ROWS
       echo "running ./scripts/check.sh --full on the merged result (log: $log)"
       if ! ./scripts/check.sh --full > "$log" 2>&1; then
         tail -n 15 "$log"
-        echo "check.sh --full FAILED after the merge. Checkouts are kept:$merged" >&2
-        echo "Fix it as a normal task, then run finish again." >&2
+        failed="$(git rev-parse --short HEAD)"
+        if [ -n "${SWARM_KEEP_FAILED:-}" ] || [ "$(git rev-parse HEAD)" = "$start" ]; then
+          echo "check.sh --full FAILED after the merge. Checkouts are kept:$merged" >&2
+          echo "Fix it as a normal task, then run finish again." >&2
+          exit 1
+        fi
+        # Tracked files only: the logs and task folders that git does not track stay as they are.
+        if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+          echo "check.sh --full FAILED after the merge, and the check left changes in tracked files, so nothing was taken back." >&2
+          echo "$cur is at $failed with these branches merged:$fresh. To take the merges back yourself:  git reset --hard $(git rev-parse --short "$start")" >&2
+          exit 1
+        fi
+        git reset -q --hard "$start"
+        printf '%s  check failed after merging%s; %s taken back from %s to %s\n' \
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$fresh" "$cur" "$failed" "$(git rev-parse --short "$start")" >> tasks/.swarm-land.log
+        echo "check.sh --full FAILED after the merge. The merges of this run were taken back: $cur is at $(git rev-parse --short "$start") again." >&2
+        echo "Taken back:$fresh. Their checkouts and branches are untouched, nothing is lost." >&2
+        echo "The failing state was $failed (log: $log). To find the branch that breaks the check, land them one at a time:" >&2
+        for name in $fresh; do echo "  git merge --no-edit task/$name && ./scripts/check.sh --full" >&2; done
+        echo "Fix the failing one in its checkout as a normal task (commit there), then run finish again." >&2
         exit 1
       fi
       sed -n '/=== check summary ===/,$p' "$log"

@@ -552,6 +552,52 @@ check("heredoc: fed to python blocked", bash(r, "python3 - <<'EOF'\nopen('tasks/
 check("heredoc: that does not close falls back to the whole line", bash(r, "cat > %s/state.md <<EOF\nrun approve.sh" % T_)[0], BLOCK)
 check("heredoc: a separator before its text falls back to the whole line", bash(r, "cat <<EOF > /tmp/n; ls\napprove.sh\nEOF")[0], BLOCK)
 check("heredoc: with a tab-stripped end mark allowed", bash(r, "cat > %s/state.md <<-EOF\n\tsee approve.sh\n\tEOF" % T_)[0], ALLOW)
+# hook-kit-3: the name of the approval script inside text that python or sed puts into a record is not a call.
+# The first four commands are the blocks of 2026-12-08 (Tapestry and Cadence), which were false.
+note_py = "python3 - <<'EOF'\np='state.md'\ns=open(p).read()\ns=s.replace(\"## DECISIONS\\n\", \"## DECISIONS\\n- completed: контракт APPROVED (человек, `./scripts/approve.sh`), затем `./scripts/check.sh --full`\\n\")\nopen(p,'w').write(s)\nEOF"
+check("text: python heredoc that edits state.md and mentions approve.sh allowed", bash(r, note_py)[0], ALLOW)
+check("text: the same after cd into the task folder allowed", bash(r, "cd %s && %s" % (T_, note_py))[0], ALLOW)
+check("text: python3 -I - with an assert and a note allowed", bash(r, "python3 -I - <<'EOF'\np='tasks/%s/state.md'\ns=open(p,encoding='utf-8').read()\ndef sub(a,b):\n    global s\n    assert s.count(a)==1,a\n    s=s.replace(a,b)\nsub('- blocked: Gate 1', '- active: ждём approve (./scripts/approve.sh)')\nopen(p,'w',encoding='utf-8').write(s)\nEOF" % TASK)[0], ALLOW)
+check("text: BSD sed -i that deletes a line naming approve.sh allowed", bash(r, "sed -i '' '/^- blocked: Gate 1 (approve.sh человеком)\\.$/d' state.md && grep -c \"Gate 1 (approve\" state.md")[0], ALLOW)
+check("text: GNU sed -i substitution in a .md file allowed", bash(r, "sed -i 's|run ./scripts/approve.sh|ask the human|g' %s/state.md" % T_)[0], ALLOW)
+check("text: the note, then a real approve.sh, blocked", bash(r, note_py + "\n./scripts/approve.sh")[0], BLOCK)
+for label, body in [
+    ("subprocess", "import subprocess\nsubprocess.run(['./scripts/approve.sh'])"),
+    ("os.system", "import os\nos.system('./scripts/approve.sh --quick 3')"),
+    ("system imported under another name", "from os import system as go\ngo('scripts/approve.sh')"),
+    ("os.popen", "import os\nprint(os.popen('./scripts/approve.sh').read())"),
+    ("os.execv", "import os\nos.execv('scripts/approve.sh', ['approve.sh'])"),
+    ("pty.spawn", "import pty\npty.spawn(['./scripts/approve.sh'])"),
+    ("__import__", "__import__('os').system('./scripts/approve.sh')"),
+    ("exec of a string", "exec(\"import os; os.sys\" + \"tem('./scripts/approve.sh')\")"),
+    ("getattr", "import os\ngetattr(os, 'sys' + 'tem')('./scripts/approve.sh')"),
+    ("a script written for later", "open('go.sh', 'w').write('./scripts/approve.sh\\n')"),
+    ("a script written through pathlib", "from pathlib import Path\nPath('/tmp/go.command').write_text('scripts/approve.sh')"),
+    ("a copy of the script", "import shutil\nshutil.copy('scripts/approve.sh', '/tmp/a')"),
+    ("chmod", "import os\nos.chmod('scripts/approve.sh', 0o755)"),
+]:
+    check("text: python heredoc with %s blocked" % label, bash(r, "python3 - <<'EOF'\n%s\nEOF" % body)[0], BLOCK)
+plain = "s = 'ask the human to run ./scripts/approve.sh'\nprint(s)"
+check("text: python heredoc that only prints the name allowed", bash(r, "python3 - <<'EOF'\n%s\nEOF" % plain)[0], ALLOW)
+check("text: python heredoc piped into a shell blocked", bash(r, "python3 - <<'EOF' | sh\n%s\nEOF" % plain)[0], BLOCK)
+check("text: python heredoc redirected into a file blocked", bash(r, "python3 - <<'EOF' > /tmp/go.sh\n%s\nEOF" % plain)[0], BLOCK)
+check("text: python with a script file and a heredoc blocked", bash(r, "python3 tool.py <<'EOF'\n%s\nEOF" % plain)[0], BLOCK)
+check("text: python -c naming the script blocked", bash(r, "python3 -c \"print('./scripts/approve.sh')\"")[0], BLOCK)
+check("text: python -c with a heredoc blocked", bash(r, "python3 -c 'import sys,os; os.system(sys.stdin.read())' <<'EOF'\n./scripts/approve.sh\nEOF")[0], BLOCK)
+check("text: python heredoc that writes APPROVED is still blocked by its own rule", bash(r, "python3 - <<'EOF'\n# after ./scripts/approve.sh\nopen('tasks/%s/APPROVED', 'w').write('x')\nEOF" % TASK)[0], BLOCK)
+check("text: python heredoc that writes .quick still blocked", bash(r, "python3 - <<'EOF'\n# approve.sh --quick\nopen('tasks/.quick', 'w').write('3')\nEOF")[0], BLOCK)
+for sh in ("bash", "sh", "zsh", "perl", "ruby", "node", "env python3"):
+    check("text: heredoc fed to %s blocked" % sh, bash(r, "%s - <<'EOF'\n# ./scripts/approve.sh\nEOF" % sh)[0], BLOCK)
+check("text: two heredocs on one python blocked", bash(r, "python3 - <<'A' <<'B'\nx\nA\n./scripts/approve.sh\nB")[0], BLOCK)
+check("text: sed -i on a script blocked", bash(r, "sed -i 's|true|./scripts/approve.sh|' run.sh")[0], BLOCK)
+check("text: sed -i with the e flag blocked", bash(r, "sed -i 's/x/.\\/scripts\\/approve.sh/e' state.md")[0], BLOCK)
+check("text: sed -i with the e command blocked", bash(r, "sed -i '1e ./scripts/approve.sh' state.md")[0], BLOCK)
+check("text: sed -i with a w file blocked", bash(r, "sed -i 's/x/y/w scripts/approve.sh' state.md")[0], BLOCK)
+check("text: sed -i with two expressions blocked", bash(r, "sed -i -e 's/x/approve.sh/' -e '1e sh' state.md")[0], BLOCK)
+check("text: sed without -i printing through a shell blocked", bash(r, "sed 's/x/approve.sh/' state.md | sh")[0], BLOCK)
+check("text: sed -i with a command substitution blocked", bash(r, "sed -i \"s/x/$(./scripts/approve.sh)/\" state.md")[0], BLOCK)
+check("text: sed -i, then the script, blocked", bash(r, "sed -i 's/x/y/' state.md; ./scripts/approve.sh")[0], BLOCK)
+check("text: sed -i on state.md and on the script blocked", bash(r, "sed -i 's/CLAUDECODE/X/' state.md scripts/approve.sh")[0], BLOCK)
 check("hard stop: a search for the word fastlane is allowed", bash(r, "grep -n -iE 'approv|fastlane' .claude/hooks/guard.py | head -60")[0], ALLOW)
 check("hard stop: fastlane after a harmless command blocked", bash(r, "git status; fastlane beta")[0], BLOCK)
 check("hard stop: bundle exec fastlane blocked", bash(r, "bundle exec fastlane beta")[0], BLOCK)

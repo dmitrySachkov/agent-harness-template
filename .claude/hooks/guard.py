@@ -61,8 +61,11 @@ BASH_RULES = [
 # file changes nothing, and blocking it only taught the agent to hunt for another route.
 # The rules are matched inside one piece of the line at a time (see split_pieces): `ls tasks/x/APPROVED && ./scripts/check.sh`
 # is a read followed by a check, not an approval. A here-document written into a file by cat or tee is not matched at all.
+# The first rule (the name of the script) has two more exceptions, see names_the_script_as_text: the name inside the
+# text a python here-document or an in-place sed puts into a record is a word in a note, not a call.
+APPROVE_WORD = r"\bapprove\.sh\b"
 APPROVAL_RULES = [
-    r"\bapprove\.sh\b",
+    APPROVE_WORD,
     r"\btasks/\S*APPROVED\b",
     r"\btasks/\.quick\b",
     r"(>|\btee\b|\bcp\b|\bmv\b|\btouch\b|\bln\b).*\bAPPROVED\b",
@@ -205,6 +208,64 @@ def read_scalar(cfg_path, key):
     return ""
 
 
+# What makes a python here-document able to start a program or to leave a script behind. With any of these in it,
+# the name of the approval script inside the text is judged as before.
+PY_RUNS = re.compile(
+    r"subprocess|\b(system|popen\w*|spawn\w*|posix_spawn\w*|exec[lv]\w*|fork\w*|startfile)\b|\bpty\b|pexpect|ctypes"
+    r"|__import__|importlib|runpy|multiprocessing|\b(eval|exec|compile|getattr)\s*\(|\bchmod\b|\bshutil\b"
+    r"|\bsocket\b|\basyncio\b|\.(sh|bash|zsh|command|py|pl|rb)['\"]\s*[,)]"
+)
+PY_FLAGS = {"-", "-I", "-u", "-B", "-E", "-s", "-S"}
+SED_TEXT_EDIT = re.compile(r"^(\d+|\$|/(?:[^/\\\n]|\\.)*/)?(d|s([/|#,])(?:(?!\3)[^\\\n]|\\.)*\3(?:(?!\3)[^\\\n]|\\.)*\3[gI0-9]*)$")
+
+
+def names_the_script_as_text(head, bodies):
+    """True when the name of the approval script in this piece is text on its way into a record, not a call.
+
+    Two shapes only, both taken from blocks that turned out to be false (audit of 2026-12-08, five in a day):
+      python3 - <<'EOF' ... EOF    the name is only inside the here-document, the command is a bare python with
+                                   harmless flags and no pipe or redirect, and the text has nothing that can start
+                                   a program or write a script (PY_RUNS);
+      sed -i '' '/…/d' state.md    an in-place sed with one plain d or s expression, on .md, .txt or .log files only.
+    Everything else is judged by the rule as before."""
+    if "`" in head or "$(" in head:
+        return False
+    try:
+        lex = shlex.shlex(head, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    in_head = re.search(APPROVE_WORD, head) is not None
+    if bodies and not in_head:
+        if len(bodies) != 1 or os.path.basename(tokens[0]) not in ("python3", "python"):
+            return False
+        rest = tokens[1:]
+        if "<<" not in rest:
+            return False
+        k = rest.index("<<")
+        if len(rest) != k + 2 or any(t not in PY_FLAGS for t in rest[:k]):
+            return False
+        body = re.sub(APPROVE_WORD, "", bodies[0])
+        return PY_RUNS.search(body) is None
+    if bodies or tokens[0] != "sed":
+        return False
+    args = tokens[1:]
+    if any(a and all(c in "();<>|&" for c in a) for a in args):
+        return False
+    if not args or not re.fullmatch(r"-i\S*|--in-place\S*", args[0]):
+        return False
+    args = args[1:]
+    if args and args[0] == "":  # BSD sed: -i ''
+        args = args[1:]
+    if len(args) < 2 or not SED_TEXT_EDIT.match(args[0]):
+        return False
+    files = args[1:]
+    return all(not f.startswith("-") and DATA_FILE.search(f) and not re.search(APPROVE_WORD, f) for f in files)
+
+
 def split_pieces(cmd):
     """Cut a command line into the pieces the shell runs one after another: at ; && || & and line breaks that
     are outside quotes. A pipeline stays one piece. The text of a here-document is taken out of the line and
@@ -305,11 +366,18 @@ def judged(cmd):
     word in one command no longer condemns the command next to it. A here-document stays in the text of its
     piece, except when it only feeds a lone cat or tee that writes .md, .txt or .log files (or prints): then it
     is text on its way into a record, not code."""
+    return [text for text, _head, _bodies in judged_pieces(cmd)]
+
+
+def judged_pieces(cmd):
+    """judged(), with the command of each piece and the here-documents it was given: [(text, head, bodies)].
+    For a line that cannot be read with confidence: one piece, the whole line, no here-documents."""
     pieces = split_pieces(cmd)
     if pieces is None:
-        return [cmd]
+        return [(cmd, cmd, [])]
     out = []
     for text, bodies in pieces:
+        head = text
         if bodies:
             try:
                 lex = shlex.shlex(text, posix=True, punctuation_chars=True)
@@ -336,7 +404,7 @@ def judged(cmd):
                 lone_sink = all(DATA_FILE.search(t) for t in targets)
             if not lone_sink:
                 text = text + "\n" + "\n".join(bodies)
-        out.append(text)
+        out.append((text, head, bodies))
     return out
 
 
@@ -732,22 +800,26 @@ def main():
 
     if mode == "bash":
         cmd = tool_input.get("command", "") or ""
-        texts = judged(cmd)
+        pieces = judged_pieces(cmd)
+        texts = [text for text, _head, _bodies in pieces]
 
         def note(pattern, text, m):
             LOG_CTX.update(rule=pattern, hit=text[max(0, m.start() - 80):m.start() + 120])
 
-        for text in texts:
+        for text, head, bodies in pieces:
             for pattern in APPROVAL_RULES:
                 m = re.search(pattern, text)
                 if m:
                     if reads_only(text):
                         break
+                    if pattern == APPROVE_WORD and names_the_script_as_text(head, bodies):
+                        continue  # the other rules still judge this piece
                     note(pattern, text, m)
                     block(
                         "approving a contract is the human's action (Gate 1). Do not run approve.sh and do "
                         "not create or change approval files. Stop and ask the human to run "
-                        "./scripts/approve.sh in their own terminal."
+                        "./scripts/approve.sh in their own terminal. (If you were only editing a note that "
+                        "mentions the script, make that edit with the Edit tool.)"
                     )
         rules = list(BASH_RULES) + [(p, "blocked_commands in harness.yml") for p in read_list(cfg, "blocked_commands")]
         for text in texts:
