@@ -83,6 +83,10 @@ SEAL_RULES = [
     r"\bseal\.py\b",
 ]
 
+# The release (scripts/release.sh moves main up to develop) is the human's. Matched where the script is the command
+# of a piece or of a pipeline stage, or is handed to a shell; the name inside a note or a search is not a call.
+RELEASE_RULE = r"(?:(?:^|[|;&(])\s*(?:\w+=\S*\s+)*|\b(?:bash|sh|zsh|exec|command|env|nohup|time|source|xargs)\s+(?:-\S+\s+)*|(?:^|\s)\.\s+)(?:\S*/)?release\.sh\b"
+
 # Commands that cannot write a file or start another program, whatever their arguments are.
 # Deliberately short: sed, awk, find, sort, git, xargs and every interpreter are absent, because
 # each of them can write or execute with the right flag. A command outside this list is judged
@@ -166,6 +170,7 @@ BUILTIN_PROTECTED = [
     ".claude/agents/contract-reviewer.md",
     "scripts/approve.sh",
     "scripts/land.sh",
+    "scripts/release.sh",
     "scripts/lane.sh",
     "tasks/*/APPROVED",
     "tasks/*/APPROVED-CHANGES",
@@ -843,6 +848,14 @@ def main():
                         "review. It is written by the seal hook and by scripts/second-review.sh, never by you: do not "
                         "write, move or delete it and do not run seal.py. Reading it (cat, grep) is fine."
                     )
+        for text in texts:
+            m = re.search(RELEASE_RULE, text)
+            if m and not reads_only(text):
+                note(RELEASE_RULE, text, m)
+                block(
+                    "moving main is the human's action. scripts/release.sh is run by the human in their own terminal; "
+                    "list what is ready under APPROVAL NEEDED in the receipt and stop."
+                )
         rules = list(BASH_RULES) + [(p, "blocked_commands in harness.yml") for p in read_list(cfg, "blocked_commands")]
         for text in texts:
           for pattern, reason in rules:

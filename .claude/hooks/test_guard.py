@@ -159,6 +159,26 @@ check("agent cannot Write tasks/.quick", edit(r, "tasks/.quick")[0], BLOCK)
 check("agent cannot edit scripts/approve.sh", edit(r, "scripts/approve.sh")[0], BLOCK)
 check("bash: ./scripts/approve.sh blocked", bash(r, "./scripts/approve.sh")[0], BLOCK)
 check("agent cannot edit scripts/lane.sh", edit(r, "scripts/lane.sh")[0], BLOCK)
+# release-kit: release.sh moves main; the agent neither edits nor runs it
+check("release: agent cannot edit scripts/release.sh", edit(r, "scripts/release.sh")[0], BLOCK)
+for label, cmd in [
+    ("run", "./scripts/release.sh"),
+    ("dry run", "scripts/release.sh --dry"),
+    ("through bash", "bash scripts/release.sh"),
+    ("through sh -x", "sh -x ./scripts/release.sh"),
+    ("after another command", "git status; ./scripts/release.sh"),
+    ("with an answer piped in", "echo release | ./scripts/release.sh"),
+    ("with a variable in front", "RELEASE_NO_CHECK=1 env bash scripts/release.sh"),
+    ("sourced", ". scripts/release.sh"),
+    ("with the check switched off", "RELEASE_NO_CHECK=1 ./scripts/release.sh"),
+    ("indented on a second line", "ls\n   ./scripts/release.sh --dry"),
+    ("in a subshell", "(./scripts/release.sh)"),
+]:
+    check("release: %s blocked" % label, bash(r, cmd)[0], BLOCK)
+check("release: reading the script allowed", bash(r, "cat scripts/release.sh | head -20")[0], ALLOW)
+check("release: a search in it allowed", bash(r, "grep -n tag scripts/release.sh")[0], ALLOW)
+check("release: a note that names it allowed", bash(r, "python3 - <<'EOF'\ns = open('state.md').read() + '- ready for the human: scripts/release.sh\\n'\nopen('state.md', 'w').write(s)\nEOF")[0], ALLOW)
+check("release: git log that mentions it allowed", bash(r, "git log --oneline -- scripts/release.sh")[0], ALLOW)
 # seal-kit: the sealed record of the critic's verdict is not the agent's to write
 SEALED_ = "tasks/%s/SEALED" % TASK
 check("seal: agent cannot edit SEALED", edit(r, SEALED_)[0], BLOCK)
