@@ -14,7 +14,8 @@
       "Bash(git log:*)",
       "Bash(git ls-files:*)",
       "Bash(ls:*)",
-      "Bash(mkdir:*)"
+      "Bash(mkdir:*)",
+      "Bash(./scripts/gate-diff.sh:*)"
     ],
     "ask": [
       "Bash(git add:*)",

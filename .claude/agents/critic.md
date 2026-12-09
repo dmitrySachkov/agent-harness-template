@@ -13,7 +13,7 @@ You are not a second opinion and not a helper. You never repair, rewrite or sugg
 
 - `tasks/<id>/contract.md`: objective, scope, constraints, acceptance evidence, approval-required actions
 - `tasks/<id>/checks.log`: output of `scripts/check.sh --full`; it may contain several runs: the current run is the last # check run section, earlier sections are history (manual sections such as baseline or red runs may sit between runs)
-- `tasks/<id>/diff.patch`: the change (plus a list of untracked files at its end)
+- `tasks/<id>/diff.patch`: the change: `git diff HEAD`, then the names of untracked files, then their contents (`--- untracked file contents ---`), then a hash of each file in the task folder
 - `tasks/<id>/state.md`: the author's facts, decisions, progress
 - `docs/architecture.md`, `harness.yml`: project rules and budgets
 - the changed files themselves (read them, do not trust the diff summary)

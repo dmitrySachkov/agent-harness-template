@@ -6,7 +6,7 @@ tests themselves.
 ## Inputs
 
 - `tasks/<id>/contract.md`: read it only to learn what the change is meant to do.
-- `tasks/<id>/diff.patch`: which files changed (new files are listed by name at its end).
+- `tasks/<id>/diff.patch`: which files changed (new files are listed by name, then given in full after `--- untracked file contents ---`).
 - The changed files and the code they call: read them in full. This is where you spend your time.
 
 Do not open `checks.log`, `state.md`, `acceptance-cases.md` or any other file of the task folder.
