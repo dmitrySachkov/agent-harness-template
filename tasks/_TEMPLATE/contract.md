@@ -35,7 +35,7 @@ orchestrator after the last package: say so here. -->
 ## Acceptance evidence
 <!-- Each item says HOW it will be proven. Deterministic proof first.
 Red run (a test shown to fail without the fix, or under a mutation): name the mutation and the tests that MUST fail,
-nothing more. Do not list which other tests "may" fail: that list is a guess, and a wrong guess becomes a contract change.
+nothing more. Every red run goes through `scripts/red.sh` (save the files, make the mutation, run): it logs the mutation as a diff, the MUST tests, the output and a restore check, so none of that is written by hand. Do not list which other tests "may" fail: that list is a guess, and a wrong guess becomes a contract change.
 Other failures of that run the author lists in state.md with the cause, and the critic judges them. A failure the mutation
 does not explain: stop and ask the human. A required test that does not fail, or a mutation other than the one named
 here: an entry under CONTRACT CHANGES.
