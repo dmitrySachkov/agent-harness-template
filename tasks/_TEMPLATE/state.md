@@ -1,6 +1,6 @@
 # State: __TITLE__
 
-<!-- Durable state for this task. Update at every milestone. Raw history is not memory; this file is. -->
+<!-- Durable state for this task. Write facts, decisions and blockers when they appear. Results are pointers to `checks.log` sections, never retyped values. Raw history is not memory; this file is. -->
 
 ## BASELINE
 <!-- Filled by /task BEFORE any edit. Paste the raw output, do not summarize. The critic uses it to tell pre-existing changes from this task's changes. -->
@@ -18,6 +18,7 @@
 -
 
 ## PROGRESS
+<!-- One line per step: what was done and where its proof is (`checks.log:<line>` or a section name). Do not restate numbers, test counts or command output here: the log holds them, and the evidence pass list is the per-item record. -->
 - completed:
 - active:
 - blocked:
