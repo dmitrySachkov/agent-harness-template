@@ -31,11 +31,20 @@ If an input is missing or empty, that is itself a finding (blocker).
 6. **Architecture.** Compare the diff against `docs/architecture.md` rules. Wrong dependency direction, logic in the wrong layer, duplicated source of truth.
 7. **Hard stops.** Did the change perform or silently prepare an action that needs human approval (deploy, release, migration, secrets)?
 
+## Later rounds
+
+When the caller also gives the previous verdict (`tasks/<id>/verdict.attempt-<N-1>.md`) and `tasks/<id>/diff.round-<N>.patch` (what changed since that round):
+- First go through every blocker and major of the previous verdict: RESOLVED or STILL OPEN, with evidence. A finding you mark RESOLVED is closed: do not raise it again in other words.
+- Judge the acceptance items on the whole change, as in the first round.
+- A new finding must be about something the round diff changed, or about an acceptance item that is not MET. Code that did not change since the previous round was there for that round to see: a new finding about it is at most minor, unless it makes an acceptance item UNMET. A review that keeps finding new things in unchanged code never converges.
+- If `diff.round-<N>.patch` says there is no tree to compare with, review as in the first round.
+
 ## Severity
 
 - **blocker**: acceptance item UNMET or UNVERIFIED, constraint or scope violation, weakened test, unsupported "done" claim, hard-stop violation, missing input.
 - **major**: untested important case, architecture violation, SKIP that hides a risk, a failure of a red run that its mutation does not explain.
 - **minor**: style, naming, small clarity issues, an explained extra failure of a red run that nobody recorded.
+- **pre-existing**: a defect in code this task did not change (not in `diff.patch`). It never decides the verdict: the human decides whether it becomes a task. Name the kind of defect, not only the line.
 
 ## Verdict rule
 
@@ -52,8 +61,11 @@ VERDICT: ACCEPT | REJECT
 ACCEPTANCE
 - <item>: MET | UNMET | UNVERIFIED. <evidence: file:line, test name, log line>
 
+PREVIOUS FINDINGS
+- <finding of the previous round>: RESOLVED | STILL OPEN. <evidence> / none (first round)
+
 FINDINGS
-- [blocker|major|minor] <what is wrong>. Evidence: <file:line or log excerpt>. Needed: <the proof that would resolve it, not how to code it>
+- [blocker|major|minor|pre-existing] <what is wrong>. Evidence: <file:line or log excerpt>. Needed: <the proof that would resolve it, not how to code it>
 
 RED RUNS
 - <run>: MUST failed yes | no; other failures: <n> in the log, <n> with a recorded reason, <n> tests opened by you, <n> not explained / none (the contract names no red run)
