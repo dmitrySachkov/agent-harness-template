@@ -36,6 +36,7 @@ Then, in Claude Code, inside the project:
 /receipt                  -> tasks/<id>/receipt.md and a draft pr.md; code is locked again, the agent stops
                              you read the receipt and commit yourself
 /retro                    -> if the failure was preventable: a diagnosis + one harness improvement
+/roadmap [focus] [hours] -> planner: candidates from goals and debt, P1-P4 and hours from history; writes tasks/.swarm-plan and stops (you launch the swarm)
 /audit                    -> every ten tasks or so: which blockers repeat, and what each harness rule caught
 ```
 
@@ -125,7 +126,7 @@ For existing projects without the template, adding `"model": "sonnet"` (or `"opu
 | `.claude/agents/critic.md` | the critic: read-only, model opus, verdict format ACCEPT / REJECT |
 | `.claude/agents/contract-reviewer.md` | reviewer of the draft contract: read-only, model opus, advice before Gate 1 (READY / REVISE); the human still decides |
 | `.claude/agents/worker.md` | the worker: does exactly one work package of the contract in a fresh context, writes only inside its package's globs, leaves a note in `tasks/<id>/packages/` |
-| `.claude/commands/` | `/task`, `/work`, `/gate`, `/receipt`, `/retro`, `/swarm`, `/audit` |
+| `.claude/commands/` | `/task`, `/work`, `/gate`, `/receipt`, `/retro`, `/swarm`, `/roadmap`, `/audit` |
 | `docs/` | `architecture.md`, `commands.md`, `release.md`: filled in per project |
 | `tasks/_TEMPLATE/` | templates for `contract.md`, `state.md`, `receipt.md` |
 | `.github/pull_request_template.md` | PR template; `/receipt` builds a draft `tasks/<id>/pr.md` from it with "must not change" and acceptance checkboxes |
@@ -135,6 +136,7 @@ For existing projects without the template, adding `"model": "sonnet"` (or `"opu
 | `scripts/evidence.sh` | checks the proofs before the critic. Read-only; the evidence pass step of `/gate` calls it. It checks that: the tests named in the acceptance items passed on the current build (`work=`); every manual acceptance case in `acceptance-cases.md` has a "yes"; every CONTRACT CHANGES entry is accepted by the human; no test was removed without a record. It lists, without judging: touched paths from "must not change" and touched high-risk files |
 | `scripts/init.sh` | one-time project setup |
 | `scripts/swarm-worktree.sh` | parallel tasks: `launch`, `status`, `approve`, `finish`. Only a human runs it |
+| `scripts/plan-history.sh` | history of closed tasks for `/roadmap`: hours and number of files per task (`--closed`), tasks since the last release (`--since-release`). Read-only |
 | `scripts/verdicts.sh` | a summary of the critic's verdicts and of the hook's block log: rounds, REJECTs and blockers per task. Read-only; `/audit` runs on it |
 | `scripts/sync-obsidian.sh` | copies the receipt into an Obsidian vault (one way) |
 | `profiles/` | command sets per stack; `ios` includes a pattern-based architecture check |

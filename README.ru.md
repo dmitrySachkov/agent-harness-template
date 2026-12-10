@@ -36,6 +36,7 @@ Obsidian не обязателен: на вопрос про vault в `init.sh` 
 /receipt                  -> tasks/<id>/receipt.md и черновик pr.md; код снова заблокирован, агент останавливается
                              ты читаешь receipt и сам коммитишь
 /retro                    -> если сбой можно было предотвратить: диагноз + одно улучшение харнесса
+/roadmap [фокус] [часы]  -> планировщик: кандидаты из целей и долга, приоритет P1–P4 и часы по истории; пишет tasks/.swarm-plan и останавливается (рой запускаешь ты)
 /audit                    -> раз в десять задач: какие блокеры повторяются и что поймало каждое правило харнесса
 ```
 
@@ -125,7 +126,7 @@ Obsidian не обязателен: на вопрос про vault в `init.sh` 
 | `.claude/agents/critic.md` | критик: read-only, модель opus, формат вердикта ACCEPT / REJECT |
 | `.claude/agents/contract-reviewer.md` | ревьюер черновика контракта: read-only, модель opus, совет перед Gate 1 (READY / REVISE), решает всё равно человек |
 | `.claude/agents/worker.md` | воркер: выполняет ровно один рабочий пакет контракта в свежем контексте, пишет только в глобы своего пакета, оставляет заметку в `tasks/<id>/packages/` |
-| `.claude/commands/` | `/task`, `/work`, `/gate`, `/receipt`, `/retro`, `/swarm`, `/audit` |
+| `.claude/commands/` | `/task`, `/work`, `/gate`, `/receipt`, `/retro`, `/swarm`, `/roadmap`, `/audit` |
 | `docs/` | `architecture.md`, `commands.md`, `release.md`: заполняются под проект |
 | `tasks/_TEMPLATE/` | шаблоны `contract.md`, `state.md`, `receipt.md` |
 | `.github/pull_request_template.md` | шаблон PR; `/receipt` собирает по нему черновик `tasks/<id>/pr.md` с чекбоксами «не менять» и acceptance |
@@ -135,6 +136,7 @@ Obsidian не обязателен: на вопрос про vault в `init.sh` 
 | `scripts/evidence.sh` | сверка доказательств перед критиком. Только читает; его зовёт шаг evidence pass в `/gate`. Проверяет: тесты, названные в acceptance, прошли на текущей сборке (`work=`); на каждый случай ручной приёмки в `acceptance-cases.md` есть ответ «да»; каждая запись CONTRACT CHANGES принята человеком; ни один тест не удалён без записи. Перечисляет, не судя: тронутые пути из «must not change» и тронутые файлы высокого риска |
 | `scripts/init.sh` | разовая настройка проекта |
 | `scripts/swarm-worktree.sh` | параллельные задачи: `launch`, `status`, `approve`, `finish`. Запускает только человек |
+| `scripts/plan-history.sh` | история закрытых задач для `/roadmap`: часы и число файлов по каждой (`--closed`), задачи после последнего релиза (`--since-release`). Только читает |
 | `scripts/verdicts.sh` | сводка по вердиктам критика и по логу блокировок хука: раунды, REJECT и блокеры по задачам. Только читает; на нём работает `/audit` |
 | `scripts/sync-obsidian.sh` | копирует receipt в Obsidian vault (в одну сторону) |
 | `profiles/` | наборы команд под стек; `ios` включает pattern-проверку архитектуры |
