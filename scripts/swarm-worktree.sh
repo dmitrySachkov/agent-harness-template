@@ -393,7 +393,7 @@ EOF_ROWS
 
   finish)
     need_develop
-    [ -z "$(git status --porcelain)" ] || { echo "The main checkout has uncommitted changes. Commit or put them aside first." >&2; exit 1; }
+    [ -z "$(git status --porcelain)" ] || { echo "The main checkout has uncommitted changes. Commit or put them aside first (git stash -u, and after finish git stash pop):" >&2; git status --short | head -20 | sed 's/^/  /' >&2; exit 1; }
     cur="$(git branch --show-current)"
     start="$(git rev-parse HEAD)"
     merged=""; waiting=""; fresh=""; autoed=""
@@ -441,7 +441,15 @@ EOF_ROWS
         exit 1
       fi
     done
-    [ -n "$merged" ] || { echo "Nothing to finish."; exit 0; }
+    if [ -z "$merged" ]; then
+      if [ -n "$waiting" ]; then
+        echo "Nothing merged: every task above waits for you. For each: read tasks/<task>/receipt.md in its checkout,"
+        echo "commit there (cd <checkout> && git add -A && git commit), then run finish again."
+      else
+        echo "Nothing to finish."
+      fi
+      exit 0
+    fi
 
     same=""
     [ -n "${SWARM_FORCE_CHECK:-}" ] || [ ! -f .claude/hooks/seal.py ] || same="$(python3 .claude/hooks/seal.py checked 2>/dev/null || true)"

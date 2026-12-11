@@ -67,6 +67,16 @@ fi
 
 logline() { [ -n "$LOG" ] && printf '%s\n' "$1" >> "$LOG"; return 0; }
 
+# ENV_FAIL: a failed step whose output names a known environment failure. It stays a FAIL; the label says "rerun
+# once; the same ENV_FAIL twice goes to the human with the log", not "fix the code".
+env_failure() {
+  local pats="Failed to create a bundle instance|containermanagerd|Unable to boot|CoreSimulatorService|multiple devices matched|Unable to find a destination|Simulator device failed to|FBSOpenApplicationServiceErrorDomain|No space left on device"
+  local extra
+  extra=$(awk '/^env_failure_patterns:/{f=1;next} f&&/^[^[:space:]-]/{f=0} f&&/^[[:space:]]*-/{sub(/^[[:space:]]*-[[:space:]]*/,""); gsub(/^"|"$/,""); print}' "$CFG" 2>/dev/null | paste -sd'|' -)
+  [ -z "$extra" ] || pats="$pats|$extra"
+  grep -Eo -m1 "$pats" "$1" 2>/dev/null | head -1
+}
+
 failed=0
 halt=0
 summary=""
@@ -93,6 +103,8 @@ for step in lint build unit arch ui; do
         status="SKIP (not configured)"
       else
         status="FAIL (exit $rc)"
+        env_hit=$(env_failure "$out")
+        [ -z "$env_hit" ] || status="FAIL (exit $rc, ENV_FAIL: $env_hit)"
         failed=1
         halt=1
         echo "---- last 30 lines of $step ----"

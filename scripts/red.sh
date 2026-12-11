@@ -152,7 +152,9 @@ finally:
 lines = out.splitlines()
 for l in lines[-80:]: log(l)
 pat = re.compile(r"Test Case '.*' (passed|failed)|Test case '.*' (passed|failed|skipped)|(^|[^A-Za-z0-9])Test [A-Za-z_][A-Za-z0-9_]*\(.*\)( with [0-9]+ test cases?)? (passed|failed|skipped)|Executed [0-9]+ tests?, with|\*\* TEST (SUCCEEDED|FAILED) \*\*|^ue-unit: |^\s+-\[\S+ \S+\]|(FAIL|PASS|Fail|Success)\b")
-per = [l for l in lines[:-80] if pat.search(l)]
+crash = re.compile(r"(?i)restarting after unexpected exit|unexpected exit|crashed|fatal error|terminating app|"
+                   r"signal (?:SIG)?[A-Z]{3,}|exited with signal|test runner (?:exited|crashed)")
+per = [l for l in lines[:-80] if pat.search(l) or crash.search(l)]
 if per:
     log("### per-test lines from earlier in the output: %d" % len(per))
     for l in per[-3000:]: log(l)
