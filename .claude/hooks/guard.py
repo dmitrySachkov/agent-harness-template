@@ -800,6 +800,183 @@ def gate1(root, cfg, rel):
     )
 
 
+# Fence (fence-kit, 2026-12-11): a Bash command must not write what Edit/Write may not: the protected paths
+# (BUILTIN_PROTECTED + protected_paths in harness.yml) and an approved, frozen contract.md. Before this, `echo x >
+# .claude/hooks/guard.py`, `>> harness.yml` and `cp /dev/null .claude/settings.json` passed the bash hook. Like the
+# other bash rules this is pattern-level: it reads redirects, the usual file commands and inline interpreter code,
+# and stops accidents and habits, not a deliberate obfuscation. Targets outside the project are not judged here.
+FENCE_SEPARATORS = {"|", "||", "&", "&&", ";", ";;", "(", ")", "|&"}
+FENCE_REDIRECTS = {">", ">>", ">|", "&>", "&>>", "<>"}
+FENCE_WRAPPERS = {"sudo", "env", "command", "nohup", "time", "exec", "caffeinate", "xargs", "nice"}
+FENCE_EVERY_ARG = {"rm", "unlink", "truncate", "chmod", "chown", "chflags", "shred", "touch", "mv", "tee", "mkfifo"}
+FENCE_LAST_ARG = {"cp", "install", "ln", "rsync", "ditto"}
+FENCE_IN_PLACE = {"sed", "perl", "ruby"}
+FENCE_INTERPRETERS = re.compile(r"^(python[0-9.]*|perl|ruby|node|osascript|swift)$")
+FENCE_CODE_WRITES = re.compile(
+    r"""\bopen\s*\(\s*(?P<a>[^,()]+)\s*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+][^'"]*['"]"""
+    r"""|(?:\bPath|\bpathlib\.Path)\s*\(\s*(?P<b>[^()]+)\)\s*\.(?:write_text|write_bytes|unlink|touch|rename|replace|chmod)\s*\("""
+    r"""|\bos\.(?:remove|unlink|rename|replace|truncate|chmod)\s*\(\s*(?P<c>[^,()]+)"""
+    r"""|\bshutil\.\w+\s*\(\s*[^,()]+\s*,\s*(?P<d>[^,()]+)"""
+    r"""|\bshutil\.(?:rmtree|move)\s*\(\s*(?P<e>[^,()]+)"""
+    r"""|\bFile\.(?:write|delete|open)\s*\(\s*(?P<f>[^,()]+)"""
+    r"""|\bfs\.\w+(?:Sync)?\s*\(\s*(?P<g>[^,()]+)""")
+FENCE_ASSIGN = re.compile(r"""^\s*(\w+)\s*=\s*((?:['"][^'"\n]*['"]\s*\+?\s*)+)$""", re.M)
+
+
+def fence_rel(root, word):
+    """The repo-relative form of a path written in a command, or None when it is outside the project."""
+    w = word
+    for var in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR", "${PWD}", "$PWD"):
+        if w.startswith(var):
+            w = root + w[len(var):]
+    if w.startswith("~"):
+        w = os.path.expanduser(w)
+    if not w or w.startswith("-") or "$" in w:
+        return None
+    full = os.path.realpath(w if os.path.isabs(w) else os.path.join(root, w))
+    real_root = os.path.realpath(root)
+    if full == real_root or not full.startswith(real_root + os.sep):
+        return None
+    return os.path.relpath(full, real_root).replace(os.sep, "/")
+
+
+def fence_why(root, cfg, rel):
+    """Why writing rel is refused: the protected pattern it matches, or the frozen contract. None if it is fine."""
+    low = rel.lower()
+    for pat in BUILTIN_PROTECTED + read_list(cfg, "protected_paths"):
+        p = pat.lower()
+        if fnmatch.fnmatchcase(low, p) or fnmatch.fnmatchcase("/" + low, p):
+            return "it is protected (matches '%s')" % pat
+    parts = rel.split("/")
+    if len(parts) == 3 and parts[0] == "tasks" and parts[2] == "contract.md" \
+            and os.path.exists(os.path.join(root, "tasks", parts[1], "APPROVED")):
+        return "the contract is approved and frozen"
+    return None
+
+
+def fence_targets(root, head):
+    """The paths inside the project that one piece of a command line writes, moves or deletes."""
+    try:
+        lex = shlex.shlex(head, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        return None
+    words, out, cmds, cur = [], [], [], []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t in FENCE_REDIRECTS or (t and set(t) <= set("<>&|") and ">" in t):
+            if i + 1 < len(tokens) and tokens[i + 1] not in ("1", "2", "&1", "&2", "-"):
+                out.append(tokens[i + 1])
+            i += 2
+            continue
+        if t in FENCE_SEPARATORS or (t and set(t) <= set("|&;()")):
+            cmds.append(cur)
+            cur = []
+        elif t and set(t) <= set("<"):
+            i += 2
+            continue
+        else:
+            cur.append(t)
+        i += 1
+    cmds.append(cur)
+    for c in cmds:
+        while c and (re.match(r"^\w+=", c[0]) or c[0] in FENCE_WRAPPERS or c[0].startswith("-")):
+            c = c[1:]
+        if not c:
+            continue
+        name, args = os.path.basename(c[0]), c[1:]
+        plain = [a for a in args if not a.startswith("-")]
+        if name in FENCE_EVERY_ARG:
+            out += plain
+        elif name in FENCE_LAST_ARG and plain:
+            out.append(plain[-1])
+            if name == "rsync" and "--remove-source-files" in args:
+                out += plain[:-1]
+        elif name in FENCE_IN_PLACE and any(a.startswith("-i") or a.startswith("--in-place") or
+                                            (a.startswith("-") and not a.startswith("--") and "i" in a[1:])
+                                            for a in args):
+            out += plain[1:] if not any(a in ("-e", "-f") for a in args) else plain
+        elif name == "dd":
+            out += [a[3:] for a in args if a.startswith("of=")]
+        elif name == "git" and args and args[0] in ("checkout", "restore", "rm", "mv", "apply"):
+            out += [a for a in plain[1:]]
+        elif name == "install" or name == "patch":
+            out += plain
+    found = []
+    for w in out:
+        if any(ch in w for ch in "*?["):
+            import glob as _glob
+            hits = _glob.glob(w if os.path.isabs(w) else os.path.join(root, w), recursive=True)
+            found += [r for r in (fence_rel(root, h) for h in hits) if r]
+            pat = fence_rel(root, w)
+            if pat:
+                found.append(pat)
+            continue
+        r = fence_rel(root, w)
+        if r:
+            found.append(r)
+    return found
+
+
+def fence_names(cfg):
+    """Literal names of protected things, for inline interpreter code that builds paths itself."""
+    names = set()
+    for pat in BUILTIN_PROTECTED + read_list(cfg, "protected_paths"):
+        tail = pat.split("/")[-1]
+        if tail and not set(tail) & set("*?["):
+            names.add(tail)
+        elif "/" in pat and not set(pat.split("/")[-2]) & set("*?["):
+            names.add(pat.split("/")[-2] + "/")
+    return sorted(names)
+
+
+def fence_word(name):
+    """A regex for a protected name standing on its own: `.env` in `os.environ` does not count."""
+    return r"(?<![\w.])" + re.escape(name) + (r"" if name.endswith("/") else r"(?![\w])")
+
+
+def fence_check(root, cfg, text, head, bodies):
+    """(target, why) for the first refused write in one piece, or None."""
+    targets = fence_targets(root, head)
+    if targets is None:  # cannot be read: fall back to a plain pattern on the whole text
+        targets = []
+        for name in fence_names(cfg):
+            if re.search(r"(?:>>?|\btee\b|\bcp\b|\bmv\b|\brm\b|\bsed\s+-i)[^|;&\n]*" + fence_word(name), text):
+                return name, "it names a protected file next to a write"
+    for rel in targets:
+        why = fence_why(root, cfg, rel)
+        if not why and os.path.isdir(os.path.join(root, rel)):
+            why = fence_why(root, cfg, rel + "/_")  # cp file .claude/hooks/ writes into the folder
+        if why:
+            return rel, why
+        if any(ch in rel for ch in "*?["):
+            low = rel.lower()
+            for pat in BUILTIN_PROTECTED + read_list(cfg, "protected_paths"):
+                if fnmatch.fnmatchcase(pat.lower(), low):
+                    return rel, "the pattern covers protected '%s'" % pat
+    first = head.split()[0] if head.split() else ""
+    if not FENCE_INTERPRETERS.match(os.path.basename(first)):
+        return None
+    code = "\n".join(bodies) if bodies else head
+    known = {k: v for k, v in FENCE_ASSIGN.findall(code)}
+    for m in FENCE_CODE_WRITES.finditer(code):
+        arg = next(g for g in m.groups() if g).strip()
+        arg = known.get(arg, arg)
+        lit = re.sub(r"""['"]\s*\+\s*['"]""", "", arg).strip().strip("'\"")
+        if not lit or re.search(r"[\s'\"]", lit):
+            continue
+        rel = fence_rel(root, lit)
+        why = fence_why(root, cfg, rel) if rel else None
+        if why:
+            return rel, "inline code writes it: " + why
+        for name in fence_names(cfg):
+            if re.search(fence_word(name), lit):
+                return lit, "inline code writes a protected name"
+    return None
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
@@ -838,6 +1015,17 @@ def main():
                         "./scripts/approve.sh in their own terminal. (If you were only editing a note that "
                         "mentions the script, make that edit with the Edit tool.)"
                     )
+        for text, head, bodies in pieces:
+            if reads_only(text):
+                continue
+            hit = fence_check(root, cfg, text, head, bodies)
+            if hit:
+                LOG_CTX.update(rule="fence", hit="%s: %s" % hit)
+                block(
+                    "this command would write %s: %s. Bash may not change what the Edit tool may not: protected "
+                    "harness files and an approved contract are changed by the human. Describe the change in state.md "
+                    "and ask. Reading them (cat, grep, sed -n) is fine." % hit
+                )
         for text in texts:
             for pattern in SEAL_RULES:
                 m = re.search(pattern, text)

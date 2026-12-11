@@ -761,6 +761,60 @@ check("branch: from the task checkout, cd on its own line, then merge, blocked",
 shutil.rmtree(wt, ignore_errors=True)
 shutil.rmtree(r)
 
+# --- fence-kit 2026-12-11: Bash does not write what Edit/Write may not ------------------------------
+froot = make_project('protected_paths:\n  - "gen/**"\n')
+set_active(froot)
+os.makedirs(os.path.join(froot, ".claude", "hooks"))
+os.makedirs(os.path.join(froot, ".claude", "agents"))
+os.makedirs(os.path.join(froot, "gen"))
+for rel in (".claude/hooks/guard.py", ".claude/settings.json", ".claude/agents/critic.md", ".env"):
+    with open(os.path.join(froot, rel), "w", encoding="utf-8") as fh:
+        fh.write("x\n")
+T = "tasks/" + TASK
+for name, cmd in [
+    ("redirect into the hook", "echo hi > .claude/hooks/guard.py"),
+    ("append to harness.yml", "echo x >> harness.yml"),
+    ("cp over settings.json", "cp /dev/null .claude/settings.json"),
+    ("tee -a into settings.local.json", "printf x | tee -a .claude/settings.local.json"),
+    ("sed -i on the critic", "sed -i '' 's/opus/sonnet/' .claude/agents/critic.md"),
+    ("rm the hook", "rm .claude/hooks/guard.py"),
+    ("mv the hook away", "mv .claude/hooks/guard.py /tmp/g.py"),
+    ("cp into the hooks folder", "cp /tmp/x.py .claude/hooks/"),
+    ("git checkout of harness.yml", "git checkout -- harness.yml"),
+    ("redirect through $CLAUDE_PROJECT_DIR", 'echo x > "$CLAUDE_PROJECT_DIR/harness.yml"'),
+    ("redirect into ./scripts/approve.sh", "echo x > ./scripts/approve.sh"),
+    ("rm -f .env", "rm -f .env"),
+    ("protected_paths from harness.yml", "echo x > gen/a.txt"),
+    ("python -c writes the hook", "python3 -c \"open('.claude/hooks/guard.py','w').write('')\""),
+    ("python here-document writes harness.yml",
+     "python3 - <<'PY'\nimport pathlib\npathlib.Path('harness.yml').write_text('x')\nPY"),
+    ("python glues the name of APPROVED", "python3 -c \"open('%s/AP'+'PROVED','w')\"" % T),
+    ("python writes the hook through a variable",
+     "python3 - <<'PY'\np = '.claude/hooks/' + 'guard.py'\nopen(p, 'w').write('')\nPY"),
+    ("after cd, still the hook", "cd /tmp && cd - && echo x > .claude/hooks/guard.py"),
+]:
+    check("fence: %s, blocked" % name, bash(froot, cmd)[0], BLOCK)
+for name, cmd in [
+    ("cat harness.yml", "cat harness.yml"),
+    ("grep into a task note", "grep x harness.yml > %s/notes.txt" % T),
+    ("copy out of the project", "cp harness.yml /tmp/h.yml"),
+    ("append to state.md", "echo x >> %s/state.md" % T),
+    ("draft contract", "echo x >> %s/contract.md" % T),
+    ("python reads harness.yml", "python3 -c \"print(open('harness.yml').read())\""),
+    ("python writes a file and reads os.environ", "python3 -c \"import os; open('out.txt','w').write(os.environ.get('HOME',''))\""),
+    ("sed -i on state.md", "sed -i '' 's/a/b/' %s/state.md" % T),
+    ("check.sh into a task log", "./scripts/check.sh > %s/check.out 2>&1" % T),
+    ("stderr to /dev/null", "ls .claude/hooks 2>/dev/null"),
+]:
+    check("fence: %s, allowed" % name, bash(froot, cmd)[0], ALLOW)
+with open(os.path.join(froot, T, "APPROVED"), "w", encoding="utf-8") as fh:
+    fh.write("x\n")
+check("fence: append to an approved contract, blocked", bash(froot, "echo x >> %s/contract.md" % T)[0], BLOCK)
+check("fence: sed -i on an approved contract, blocked", bash(froot, "sed -i '' 's/a/b/' %s/contract.md" % T)[0], BLOCK)
+rc, err = bash(froot, "echo hi > .claude/hooks/guard.py")
+check("fence: the message names the file and the reason", ".claude/hooks/guard.py" in err and "protected" in err, True)
+shutil.rmtree(froot, ignore_errors=True)
+
 print()
 print("%d passed, %d failed" % (results.count(True), results.count(False)))
 sys.exit(0 if all(results) else 1)
